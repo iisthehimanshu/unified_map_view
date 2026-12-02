@@ -273,4 +273,19 @@ class PredefinedMarkers{
         customRendering: true
     );
   }
+
+  static GeoJsonMarker getStickManMarker(MapLocation location, String id){
+    return GeoJsonMarker(
+        id: id,
+        position: location,
+        title: "",
+        snippet: "",
+        assetPath: LandmarkAssetType.stickMan.assetPath,
+        iconName: "stick_man",
+        priority: true,
+        imageSize: Size(30, 30),
+        anchor: LandmarkAssetType.stickMan.anchor,
+        customRendering: true
+    );
+  }
 }
