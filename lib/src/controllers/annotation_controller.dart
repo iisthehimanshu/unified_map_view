@@ -46,8 +46,27 @@ class AnnotationController{
   bool get focusedBuildingShareEnabled =>
       _focusedBuilding != null && _shareEnabledBuildingIds.contains(_focusedBuilding);
   String? get focusedBuildingName => _venueData.buildingNameForId(_focusedBuilding);
-  List<int>? get focusedBuildingAvailableFloors => _focusedBuildingAvailableFloors;
-  int? get focusBuildingSelectedFloor => _focusBuildingSelectedFloor;
+
+  /// The floors the floor dial offers. While worker locations are shown the
+  /// dial switches every building at once (see [floorSwitchesAllBuildings]),
+  /// so it offers every floor any building has, not just the focused one's.
+  List<int>? get focusedBuildingAvailableFloors {
+    if (floorSwitchesAllBuildings && _venueDataReady) {
+      final floors = <int>{
+        for (final floors in _venueData.availableFloors.values) ...floors,
+      };
+      if (floors.isNotEmpty) return floors.toList()..sort();
+    }
+    return _focusedBuildingAvailableFloors;
+  }
+
+  /// The floor the dial shows as selected: the floor every building was last
+  /// switched to while worker locations are shown, else the focused
+  /// building's own.
+  int? get focusBuildingSelectedFloor =>
+      floorSwitchesAllBuildings && _venueFloor != null
+          ? _venueFloor
+          : _focusBuildingSelectedFloor;
   Map<String, int> get selectedFloor => _venueData.selectedFloor;
   List<int> get floorsContainingPath => extractFloorsContainingPath(_path).toList();
 
@@ -95,6 +114,39 @@ class AnnotationController{
   final List<({MapLocation point, int segmentIndex})> _projectionHistory = [];
 
   User? _user;
+
+  /// Workers shown with [showWorker], by the host's worker id.
+  final Map<String, ({MapLocation location, int floor})> _workers = {};
+
+  /// Marker id for each worker. Generated rather than built from the worker
+  /// id: removeMarker matches ids by lower-case substring, so an id holding
+  /// "user", "path" or a building id would be wiped by unrelated removals (and
+  /// one containing "user" would be taken for the user puck). The trailing
+  /// underscore stops `workerpin_1_` matching `workerpin_10_`.
+  final Map<String, String> _workerMarkerIds = {};
+  int _workerMarkerSeq = 0;
+
+  /// Marker ids of the workers currently drawn, so a worker on another floor
+  /// is removed once rather than on every update.
+  final Set<String> _drawnWorkerMarkers = {};
+
+  /// The floor every building was last switched to at once: floor 0 by the
+  /// first render, then by [changeAllBuildingsFloor]. A worker has no building
+  /// id, so this is the floor a worker must be on to be drawn.
+  int? _venueFloor;
+
+  /// A floor [showWorker] asked for before the venue was drawn.
+  int? _pendingWorkerFloor;
+
+  /// Worker updates arrive about once a second and a floor switch can take
+  /// longer than that, so they run one after another.
+  Future<void> _workerOps = Future<void>.value();
+
+  /// Whether the floor dial switches every building at once. True while any
+  /// worker location is shown: the worker's position comes without a
+  /// building id, so switching only the focused building could leave the
+  /// building the worker is in on another floor.
+  bool get floorSwitchesAllBuildings => _workers.isNotEmpty;
 
   List<MapLocation>? _pinSelectionLocation;
 
@@ -218,6 +270,21 @@ class AnnotationController{
           GeoJsonFeatureCollection(features: venueRenderData),
           deferMarkers: true);
       await _unifiedMapController.fitBoundsToGeoJson();
+      // Every building was just drawn on floor 0.
+      _venueFloor = 0;
+      if (_workers.isNotEmpty) {
+        // Workers shown before the venue was ready: switch to the floor the
+        // host asked for, then draw them.
+        final floor = _pendingWorkerFloor;
+        _pendingWorkerFloor = null;
+        await _runWorkerOp(() async {
+          if (floor != null && floor != _venueFloor) {
+            await _switchAllBuildingsFloor(floor);
+          } else {
+            await _drawWorkers();
+          }
+        });
+      }
       // List<MapLocation> circlePoints = RenderingUtilities.generateCirclePoints(center: _venueData.venueLatLng, radiusInMeters: 5000);
       // _unifiedMapController.addPolygon(GeoJsonPolygon(id: "venue patch", points: circlePoints, properties: {"type":"Boundary"}));
       if(_user != null){
@@ -300,7 +367,13 @@ class AnnotationController{
   /// that content; a building that has none renders only its `Boundary` polygon
   /// from its highest floor so its footprint stays visible. The campus is not
   /// re-fitted/re-rendered — only per-building annotations are swapped.
-  Future<void> changeAllBuildingsFloor(int floor) async {
+  ///
+  /// Runs after any worker update in progress (see [showWorker]), so a dial
+  /// tap and a worker's floor change never swap floors at the same time.
+  Future<void> changeAllBuildingsFloor(int floor) =>
+      _runWorkerOp(() => _switchAllBuildingsFloor(floor));
+
+  Future<void> _switchAllBuildingsFloor(int floor) async {
     final campusId = _venueData.campusBuildingId;
     for (final buildingID in _venueData.availableFloors.keys) {
       // The campus holds the base map; never floor-swap or clear it.
@@ -343,6 +416,100 @@ class AnnotationController{
 
     // Reflect the tapped floor on the focused-building floor selector.
     _focusBuildingSelectedFloor = floor;
+    _venueFloor = floor;
+    // Workers on this floor appear, the rest are hidden.
+    await _drawWorkers();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Worker locations
+  // ---------------------------------------------------------------------------
+
+  Future<void> _runWorkerOp(Future<void> Function() op) {
+    final next = _workerOps.then((_) => op()).catchError((Object e, StackTrace s) {
+      print("worker location update failed: $e $s");
+    });
+    _workerOps = next;
+    return next;
+  }
+
+  /// Shows worker [workerId] at [location] on [floor], or moves it there.
+  ///
+  /// The position has no building id, so the worker is drawn only while every
+  /// building shows [floor]. With [switchFloor], every building is switched
+  /// to [floor] when the worker first appears or changes floor — not on every
+  /// update, so a viewer browsing another floor with the dial stays there.
+  Future<void> showWorker(String workerId, MapLocation location, int floor,
+      {bool switchFloor = true}) {
+    final previous = _workers[workerId];
+    _workers[workerId] = (location: location, floor: floor);
+    final floorChanged = previous == null || previous.floor != floor;
+    if (!_venueDataReady || !_unifiedMapController.controllerIsInitialized) {
+      // renderVenue draws it once the venue is on screen.
+      if (switchFloor && floorChanged) _pendingWorkerFloor = floor;
+      return Future<void>.value();
+    }
+    return _runWorkerOp(() async {
+      if (switchFloor && floorChanged && floor != _venueFloor) {
+        // Draws every worker on the new floor, this one included.
+        await _switchAllBuildingsFloor(floor);
+        // Keep a drawn route on the floor shown, without moving the camera.
+        await annotatePath(floor, fitCamera: false);
+      } else {
+        await _drawWorker(workerId);
+      }
+    });
+  }
+
+  /// Removes worker [workerId] from the map.
+  Future<void> removeWorker(String workerId) {
+    _workers.remove(workerId);
+    final markerId = _workerMarkerIds.remove(workerId);
+    if (markerId == null) return Future<void>.value();
+    _drawnWorkerMarkers.remove(markerId);
+    return _runWorkerOp(() => _unifiedMapController.removeMarker(markerId));
+  }
+
+  /// Removes every worker from the map. The floor dial goes back to switching
+  /// only the focused building.
+  Future<void> clearWorkers() {
+    final markerIds = _workerMarkerIds.values.toList();
+    _workers.clear();
+    _workerMarkerIds.clear();
+    _drawnWorkerMarkers.clear();
+    _pendingWorkerFloor = null;
+    return _runWorkerOp(() async {
+      for (final id in markerIds) {
+        await _unifiedMapController.removeMarker(id);
+      }
+    });
+  }
+
+  Future<void> _drawWorkers() async {
+    for (final workerId in _workers.keys.toList()) {
+      await _drawWorker(workerId);
+    }
+  }
+
+  /// Draws worker [workerId] if the venue shows its floor, else hides it.
+  ///
+  /// The marker sits in the same layer as the user puck, which is drawn over
+  /// landmarks and never loses a label collision; the provider upserts it by
+  /// id, so each update replaces it in place.
+  Future<void> _drawWorker(String workerId) async {
+    final worker = _workers[workerId];
+    if (worker == null) return;
+    final markerId = _workerMarkerIds.putIfAbsent(
+        workerId, () => 'workerpin_${_workerMarkerSeq++}_');
+    if (worker.floor != _venueFloor) {
+      if (_drawnWorkerMarkers.remove(markerId)) {
+        await _unifiedMapController.removeMarker(markerId);
+      }
+      return;
+    }
+    _drawnWorkerMarkers.add(markerId);
+    await _unifiedMapController.addUserMarker(
+        PredefinedMarkers.getStickManMarker(worker.location, markerId));
   }
 
   /// Highest-floor `Boundary` polygon(s) for [buildingID], re-tagged with a

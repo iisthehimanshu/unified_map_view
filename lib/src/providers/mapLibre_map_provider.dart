@@ -3047,8 +3047,13 @@ class MaplibreMapProvider extends BaseMapProvider {
         _rotatingSymbols.forEach((symbol) {
           print("_rotatingSymbols ${symbol.id}");
         });
+        // Only the user puck listens to the compass. Removing another marker
+        // from the rotation layer (a worker or shared-location marker) must
+        // not stop the puck turning.
         if (_rotatingSymbols
-            .where((m) => m.id.toLowerCase().contains(markerId))
+            .where((m) =>
+                m.id.toLowerCase().contains(markerId) &&
+                m.id.toLowerCase().contains("user"))
             .isNotEmpty) {
           _compassSub?.cancel();
           _compassSub = null;

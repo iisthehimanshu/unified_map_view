@@ -342,6 +342,9 @@ class UnifiedMapController extends ChangeNotifier {
   }
 
   Future<void> addUserMarker(GeoJsonMarker marker) async {
+    // Upsert: GeoJsonMarker has no ==, so a marker re-added on every update
+    // (the puck, a worker) would otherwise pile up here.
+    _markers.removeWhere((m) => m.id == marker.id);
     _markers.add(marker);
     if (_currentMapController != null) {
       await currentProviderImplementation.localizeUser(_currentMapController, marker);
@@ -1178,6 +1181,56 @@ class UnifiedMapController extends ChangeNotifier {
     await _annotationController.clearUser();
     notifyListeners();
   }
+
+  /// Shows worker [workerId] at [latitude], [longitude] on [floor], as a stick
+  /// man. Call again with new values to move it; each worker id gets its own
+  /// marker.
+  ///
+  /// A worker position has no building id, so while any worker is shown:
+  ///
+  ///  * the worker is drawn only while every building shows [floor];
+  ///  * [FloorSpeedDial] switches every building to the floor picked (see
+  ///    [changeAllBuildingsFloor]) instead of only the focused one, and
+  ///    offers every floor in the venue.
+  ///
+  /// With [switchFloor] (the default), every building is switched to [floor]
+  /// when the worker first appears or changes floor. Updates on the same floor
+  /// never switch, so a viewer who picked another floor with the dial stays
+  /// there. Safe to call before the venue is drawn: the worker appears once
+  /// it is.
+  Future<void> showWorkerLocation({
+    required String workerId,
+    required double latitude,
+    required double longitude,
+    required int floor,
+    bool switchFloor = true,
+  }) async {
+    await _annotationController.showWorker(
+      workerId,
+      MapLocation(latitude: latitude, longitude: longitude),
+      floor,
+      switchFloor: switchFloor,
+    );
+    notifyListeners();
+  }
+
+  /// Removes worker [workerId] shown by [showWorkerLocation].
+  Future<void> removeWorkerLocation(String workerId) async {
+    await _annotationController.removeWorker(workerId);
+    notifyListeners();
+  }
+
+  /// Removes every worker shown by [showWorkerLocation]. The floor dial goes
+  /// back to switching only the focused building.
+  Future<void> clearWorkerLocations() async {
+    await _annotationController.clearWorkers();
+    notifyListeners();
+  }
+
+  /// Whether [FloorSpeedDial] switches every building at once: true while any
+  /// worker location is shown.
+  bool get floorSwitchesAllBuildings =>
+      _annotationController.floorSwitchesAllBuildings;
 
   Future<void> moveUser(MapLocation location, int floor, {Duration duration = const Duration(milliseconds: 300), bool compensateForDistance = false}) async {
     await _annotationController.moveUser(location, floor, duration: duration, compensateForDistance: compensateForDistance);
