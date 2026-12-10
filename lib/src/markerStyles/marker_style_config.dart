@@ -149,9 +149,15 @@ class MarkerStyleScope {
       final ref = rawRule['ref'], field = rawRule['field'], value = rawRule['value'];
       if (ref is String && field is String && value is String) {
         if (ref.isEmpty || field.isEmpty || value.trim().isEmpty) continue;
+        // `fields` lists every path the rule reads (an outlet's category is
+        // `category` and `sourceCategories`); `field` alone is one path.
+        final rawFields = rawRule['fields'];
+        final fields = rawFields is List
+            ? [for (final f in rawFields) if (f is String && f.isNotEmpty) f]
+            : const <String>[];
         cmsRules.add(MarkerStyleCmsRule(
           ref: ref,
-          path: field.split('.'),
+          paths: [for (final f in fields.isEmpty ? [field] : fields) f.split('.')],
           value: MarkerStyleConfig.normaliseType(value),
           style: parsed,
           textVisible: textVisible,
@@ -182,11 +188,11 @@ class MarkerStyleRule {
 }
 
 /// A rule on a CMS record's field: matches a landmark whose `properties[ref]`
-/// holds [value] at [path].
+/// holds [value] at any of [paths].
 class MarkerStyleCmsRule extends MarkerStyleRule {
   const MarkerStyleCmsRule({
     required this.ref,
-    required this.path,
+    required this.paths,
     required this.value,
     required super.style,
     super.textVisible,
@@ -195,15 +201,18 @@ class MarkerStyleCmsRule extends MarkerStyleRule {
   /// The property holding the populated record, e.g. `outletRef`.
   final String ref;
 
-  /// Field within the record, split on dots: `['category']`,
-  /// `['organizationDetails', 'exhibitType']`.
-  final List<String> path;
+  /// Fields within the record, each split on dots: `[['category'],
+  /// ['sourceCategories']]`, `[['organizationDetails', 'exhibitType']]`.
+  final List<List<String>> paths;
 
   /// Normalised (see [MarkerStyleConfig.normaliseType]).
   final String value;
 
-  bool matches(Map<String, dynamic> properties) =>
-      valuesAt(properties[ref], path).contains(value);
+  bool matches(Map<String, dynamic> properties) {
+    final record = properties[ref];
+    if (record == null) return false;
+    return paths.any((path) => valuesAt(record, path).contains(value));
+  }
 
   /// Every normalised string at [path] in [record]: the record may be a list
   /// of records (event sessions), and the field a string, a list of strings

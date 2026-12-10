@@ -170,7 +170,7 @@ class _GeoJsonMapScreenState extends State<GeoJsonMapScreen> {
           tilt: 0.0
         ),
       // onReadyLandmarkSelectionID: "2_MID_193",
-      url: "https://dev.iwayplus.in",
+      url: "https://maps.iwayplus.in",
       languageCode: "hi",
         providers: {MapProvider.mapLibre: MaplibreMapProvider(),
           MapProvider.mappls: MapplsMapProvider()},

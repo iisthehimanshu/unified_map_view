@@ -31,8 +31,9 @@ GeoJsonMarker _marker(String type, {String building = 'b2', Map<String, dynamic>
     }))!;
 
 /// The fixture plus CMS-field rules, shaped as the backend sends them:
-/// venue: outletRef.category "Dine" → orange pin + cafe; outletRef
-/// .sourceCategories "Kiosk" → rose circle + fast-food; animalRef.category
+/// venue: outletRef.category "Dine" → orange pin + cafe; outletRef.category
+/// "Kiosk" (read from category and sourceCategories, as the backend sends an
+/// outlet's category) → rose circle + fast-food; animalRef.category
 /// "Mammal" → teal pin + star; eventSessionRef.theme "AI" → plain pin + info.
 /// Building b1: outletRef.category "dine" → plain circle + black star.
 MarkerStyleConfig _cmsConfig() {
@@ -41,8 +42,8 @@ MarkerStyleConfig _cmsConfig() {
   Map<String, dynamic> style(String shape, String? color, String icon, String iconColor) =>
       {'shape': shape, 'color': color, 'icon': icon, 'iconColor': iconColor};
   (json['venue']['rules'] as List).insertAll(0, [
-    {'ref': 'outletRef', 'field': 'category', 'value': 'Dine', 'style': style('pin', '#F97316', 'cafe', '#FFFFFF'), 'textVisible': true},
-    {'ref': 'outletRef', 'field': 'sourceCategories', 'value': 'Kiosk', 'style': style('circle', '#E11D48', 'fast-food', '#FFFFFF')},
+    {'ref': 'outletRef', 'field': 'category', 'fields': ['category', 'sourceCategories'], 'value': 'Dine', 'style': style('pin', '#F97316', 'cafe', '#FFFFFF'), 'textVisible': true},
+    {'ref': 'outletRef', 'field': 'category', 'fields': ['category', 'sourceCategories'], 'value': 'Kiosk', 'style': style('circle', '#E11D48', 'fast-food', '#FFFFFF')},
     {'ref': 'animalRef', 'field': 'category', 'value': 'Mammal', 'style': style('pin', '#0D9488', 'star', '#FFFFFF')},
     {'ref': 'eventSessionRef', 'field': 'theme', 'value': 'AI', 'style': style('pin', null, 'info', '#18181B')},
   ]);
@@ -154,7 +155,7 @@ void main() {
       expect(marker.assetPath, MarkerStyles.sourceFor(match));
     });
 
-    test('a list field matches when any of its values does', () {
+    test('an outlet category also matches its source categories (a list: any value)', () {
       final marker = _marker('Store', extra: outlet('Shop', ['Shop', 'kiosk']));
       final match = MarkerStyles.match(marker.properties, 'b2', hasBundledArtwork: false)!;
       expect(match.style.icon, 'fast-food');
@@ -206,6 +207,24 @@ void main() {
         'animalRef': {'icon': 'https://example.com/tiger.png', 'category': {'en': 'Mammal'}},
       });
       expect(marker.assetPath, 'https://example.com/tiger.png');
+    });
+
+    test('a rule with only `field` reads that one path', () {
+      final config = MarkerStyleConfig.tryParse({
+        'shapes': jsonDecode(
+            File('test/fixtures/marker_styles_response.json').readAsStringSync())['shapes'],
+        'icons': {'info': '<svg viewBox="0 0 1 1"/>'},
+        'venue': {
+          'rules': [
+            {'ref': 'doctorRef', 'field': 'speciality', 'value': 'Cardiology',
+              'style': {'shape': 'pin', 'icon': 'info', 'iconColor': '#FFFFFF'}},
+          ],
+        },
+      })!;
+      final rule = config.venue.cmsRules.single;
+      expect(rule.paths, [['speciality']]);
+      expect(rule.matches({'doctorRef': {'speciality': ' cardiology'}}), isTrue);
+      expect(rule.matches({'doctorRef': {'speciality': 'Neurology'}}), isFalse);
     });
 
     test('older payloads without CMS rules parse as before', () {
