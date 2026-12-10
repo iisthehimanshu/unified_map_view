@@ -596,6 +596,7 @@ class AnnotationController{
     _unifiedMapController.removePolyline('greyTraversed');
     _unifiedMapController.removeMarker('path');
     _path = null;
+    _pathSegmentsInOrder.clear();
     _multiPath = null;
     _pathPoints.clear();
     _lastProjectionIndex = 0;
@@ -605,6 +606,16 @@ class AnnotationController{
     _lastGreyTail = null;
     return true;
   }
+
+  /// Path segments in the order they were added, which is the order the route
+  /// travels them. [_path] groups by building and floor, so a route that comes
+  /// back to a floor (G -> LG -> G) lists both ground-floor legs first there.
+  final List<List<Cell>> _pathSegmentsInOrder = [];
+
+  /// Polyline ids need to be unique: a repeated id replaces the earlier line.
+  /// A timestamp is not enough, because on web it only ticks once per
+  /// millisecond and consecutive legs are drawn within the same one.
+  int _pathPolylineSeq = 0;
 
   bool addPath(List<Cell> path) {
     _path ??= <String, Map<int, List<List<Cell>>>>{};
@@ -647,6 +658,7 @@ class AnnotationController{
 
     // Add whole segment as a separate list
     _path![bid]![floor]!.add(segment);
+    _pathSegmentsInOrder.add(segment);
   }
 
 
@@ -687,6 +699,11 @@ class AnnotationController{
     }
     _unifiedMapController.removePolyline("path");
 
+    // Polylines are queued and drawn last-leg-first, so where legs overlap
+    // (a stop route that retraces a corridor) the earlier leg, the one to the
+    // next stop, ends up on top. _pathPoints stays in walking order.
+    final draws = <Future<void> Function()>[];
+
     for (var entry in _path!.entries) {
       final bid = entry.key;
       final floors = entry.value;
@@ -712,12 +729,9 @@ class AnnotationController{
 
             // If color changes, draw previous segment
             if (currentColor != null && color != currentColor) {
-              await _drawSegmentPolyline(
-                bid,
-                floor,
-                segmentPoints,
-                currentColor,
-              );
+              final pts = segmentPoints;
+              final c = currentColor;
+              draws.add(() => _drawSegmentPolyline(bid, floor, pts, c));
               segmentPoints = [];
             }
 
@@ -734,18 +748,20 @@ class AnnotationController{
             ));
           }
           if (segmentPoints.length > 1 && currentColor != null) {
-            await _drawSegmentPolyline(
-              bid,
-              floor,
-              segmentPoints,
-              currentColor,
-              floorChangeCallout: path.last.floorChangeCallout,
-            );
+            final pts = segmentPoints;
+            final c = currentColor;
+            final callout = path.last.floorChangeCallout;
+            draws.add(() => _drawSegmentPolyline(bid, floor, pts, c,
+                floorChangeCallout: callout));
           }
 
           _annotatePathMarkers(path);
         }
       }
+    }
+
+    for (final draw in draws.reversed) {
+      await draw();
     }
 
     // Annotate turn highlights over the drawn path
@@ -775,18 +791,17 @@ class AnnotationController{
 
     // Walk the stored path cells in draw order, colouring each cell and
     // flipping to [upcomingColor] once the next stop's marker has been passed.
+    // Travel order, not _path's building/floor grouping: otherwise a leg
+    // after the stop that shares a floor with the first leg is counted
+    // before the stop and stays active.
     int stopsSeen = 0;
     bool pastNextStop = false;
-    for (final floors in _path!.values) {
-      for (final segments in floors.values) {
-        for (final segment in segments) {
-          for (final cell in segment) {
-            cell.color = pastNextStop ? upcomingColor : activeColor;
-            if (cell.pathStop) {
-              stopsSeen++;
-              if (stopsSeen >= nextStopNumber) pastNextStop = true;
-            }
-          }
+    for (final segment in _pathSegmentsInOrder) {
+      for (final cell in segment) {
+        cell.color = pastNextStop ? upcomingColor : activeColor;
+        if (cell.pathStop) {
+          stopsSeen++;
+          if (stopsSeen >= nextStopNumber) pastNextStop = true;
         }
       }
     }
@@ -843,7 +858,7 @@ class AnnotationController{
       id: GeoJsonUtils.buildKey(
         buildingID: bid,
         floor: floor.toString(),
-        path: 'curved_mainLine_${DateTime.now().microsecondsSinceEpoch}',
+        path: 'curved_mainLine_${_pathPolylineSeq++}',
         custom: customKey
       ),
       points: points,
@@ -941,7 +956,7 @@ class AnnotationController{
       id: GeoJsonUtils.buildKey(
         buildingID: bid,
         floor: floor.toString(),
-        path: 'mainLine_${DateTime.now().microsecondsSinceEpoch}',
+        path: 'mainLine_${_pathPolylineSeq++}',
       ),
       points: points,
       properties: {
