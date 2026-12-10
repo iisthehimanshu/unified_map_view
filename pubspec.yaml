@@ -35,6 +35,9 @@ dependencies:
       ref: main
 #    path: ../Data_Repository
   hive_flutter: ^1.1.0
+  # Renders the CMS marker-style artwork (shape and icon SVGs) when baking
+  # marker images; see lib/src/markerStyles.
+  flutter_svg: ^2.2.0
   path_provider: ^2.1.5
 
   # Parses the layer/render config file (docs/map_config.example.yaml) that

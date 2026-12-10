@@ -12,6 +12,8 @@ import '../apis/BuildingByVenue.dart';
 import '../apis/FloorConfigsAPI.dart';
 import '../apis/FurnitureAPI.dart';
 import '../apis/GlobalGeoJSONVenueAPI.dart';
+import '../markerStyles/marker_style_api.dart';
+import '../markerStyles/marker_styles.dart';
 import '../config.dart';
 import '../models/Cell.dart';
 import '../utils/geoJson/predefined_markers.dart';
@@ -167,6 +169,7 @@ class AnnotationController{
     final apiDataFuture = GlobalGeoJSONVenueAPI().getGeoJSONData(venueName);
     final furnitureDataFuture = FurnitureAPI().fetchFurniture(venueName);
     final floorConfigsFuture = FloorConfigsAPI().fetchFloorConfigs(venueName);
+    final markerStylesFuture = MarkerStyleAPI().fetch(venueName);
 
     PerfTrace.mark('_setVenue fetches dispatched');
     final buildingData = await PerfTrace.timeAsync(
@@ -186,6 +189,20 @@ class AnnotationController{
     // once they arrive.
     // Floor names, render levels and orientations for the floor picker.
     final floorConfigs = await floorConfigsFuture;
+    // CMS marker styles, applied before any marker is parsed. Usually ready by
+    // now: served from cache, or a small response that went out alongside the
+    // venue fetches. A first launch still waiting on it gives up after a
+    // short wait and draws the bundled artwork; the response is cached for the
+    // next launch. Deliberately not applied when it lands later: marker icons
+    // are registered per marker id, so restyling mid-session would leave
+    // floors drawn before and after it looking different.
+    final markerStyles = await markerStylesFuture
+        .timeout(const Duration(seconds: 2), onTimeout: () => null);
+    if (markerStyles != null) {
+      MarkerStyles.activate(markerStyles, [
+        for (final building in buildingData.buildings ?? <Building>[]) building.id,
+      ]);
+    }
     _venueData = PerfTrace.time('VenueData parse',
         () => VenueData(venueName, apiData, buildingData, floorConfigs: floorConfigs));
     _shareEnabledBuildingIds = {

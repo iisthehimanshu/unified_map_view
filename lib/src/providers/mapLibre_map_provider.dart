@@ -31,6 +31,7 @@ import '../utils/web_viewport/map_viewport.dart';
 import 'package:http/http.dart' as http;
 import '../utils/LandmarkAssetType.dart';
 import '../models/marker_type_info.dart';
+import '../utils/marker_image_bytes.dart';
 
 /// Substitutes a host's absolute opacity override for the value a layer would
 /// natively use. Returns [base] unchanged when no override applies.
@@ -5429,19 +5430,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           return true;
         }
       } else {
-        Uint8List? iconBytes;
-        if (marker.assetPath!.startsWith('http')) {
-          final response = await CacheController().fetchWithCache(marker.assetPath!);
-          iconBytes = response;
-        } else {
-          final bd = await rootBundle.load(marker.assetPath!);
-          iconBytes = bd.buffer.asUint8List();
-        }
-        // A server upload that is missing or truncated must not cost the marker
-        // its icon. `imageFile` wins the assetPath slot outright during parsing
-        // (`assetPath ??= asset.assetPath`), so the bundled artwork the landmark
-        // type already matched — cafeteria, waiting area, counter … — is carried
-        // on the marker as fallbackAssetPath purely for this moment.
+        Uint8List? iconBytes = await loadMarkerImageBytes(marker.assetPath!);
         if ((iconBytes == null || iconBytes.isEmpty) &&
             marker.fallbackAssetPath != null &&
             marker.fallbackAssetPath != marker.assetPath) {
@@ -5506,27 +5495,14 @@ class MaplibreMapProvider extends BaseMapProvider {
     }
   }
 
-  /// Multiplier applied to every marker layer's `icon-size`.
-  ///
-  /// Web halves them: the icons read far too heavy against the floor plan
-  /// there. **Native keeps
-  /// 1.0 — the sizes mobile has always shipped.** Every call site below writes
-  /// its original value times this, so the native number stays readable in the
-  /// source instead of being pre-multiplied away.
-  ///
-  /// Not applied to the custom-rendering layer (layer 3, the animal/POI
-  /// composites): its ramp was never rescaled and both platforms share it.
-  /// Global multiplier on every marker `iconSize`: 0.5 on web, full size on
-  /// native.
-  ///
-  /// Native is deliberately back at 1.0 — the sizes shipped before the web work
-  /// and the ones this venue is tuned for. Dropping it to 0.5 does make the
-  /// collision fights milder, but that is a side effect, not a fix. Do not
-  /// shrink icons to solve a collision problem.
-  ///
-  /// Call sites stay written as `<value> * _kIconScale` so the native number in
-  /// the source is the real one.
-  static final double _kIconScale = kIsWeb ? 0.5 : 1.0;
+  static final double _kIconScale = kIsWeb ? 0.5 : _kNativeMarkerScale;
+
+  /// How much larger than the reference sizes every marker draws on native:
+  /// landmark icons, styled markers, animal/POI composites, logos, the
+  /// selected and tap-animated copies, and the gap between a centred icon and
+  /// its label. One knob, so every marker keeps the same size as the others.
+  /// Web is unaffected (it has its own shrink factors).
+  static final double _kNativeMarkerScale = kIsWeb ? 1.0 : 1.25;
 
   /// Default zoom fade used when the layers are first created; replaced at
   /// runtime by [_refreshMarkerLayerMinZooms] once the real fade zoom is known.
@@ -5588,8 +5564,8 @@ class MaplibreMapProvider extends BaseMapProvider {
           ["==", ["get", "iconAnchor"], "bottom"],
           ["literal", [0, 0.0]],
           ["==", ["get", "iconAnchor"], "center"],
-          ["literal", [0, 1.2]],
-          ["literal", [0, 1.2]]
+          ["literal", [0, 1.2 * _kNativeMarkerScale]],
+          ["literal", [0, 1.2 * _kNativeMarkerScale]]
         ],
         textAllowOverlap: false,
         iconAllowOverlap: false,
@@ -5820,10 +5796,14 @@ class MaplibreMapProvider extends BaseMapProvider {
         [
           "case",
           ["to-boolean", ["get", "hasSelectedIcon"]],
-          lerp(poi, z),
+          lerp(poi, z) * _kNativeMarkerScale,
           ["has", "logoScale"],
-          ["*", ["get", "logoScale"], pow(2, z - _kLogoScaleRefZoom)],
-          lerp(other, z) * _kAnimalWebIconScale,
+          [
+            "*",
+            ["get", "logoScale"],
+            pow(2, z - _kLogoScaleRefZoom) * _kNativeMarkerScale,
+          ],
+          lerp(other, z) * _kAnimalWebIconScale * _kNativeMarkerScale,
         ],
       ],
     ];
@@ -6321,8 +6301,8 @@ class MaplibreMapProvider extends BaseMapProvider {
             ["==", ["get", "iconAnchor"], "bottom"],
             ["literal", [0, 0.0]],
             ["==", ["get", "iconAnchor"], "center"],
-            ["literal", [0, 1.2]],
-            ["literal", [0, 1.2]]
+            ["literal", [0, 1.2 * _kNativeMarkerScale]],
+            ["literal", [0, 1.2 * _kNativeMarkerScale]]
           ],
           iconAllowOverlap: false,
           textAllowOverlap: false,
@@ -6384,7 +6364,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             [
               "case",
               ["to-boolean", ["get", "customRendering"]],
-              1.0 * _kAnimalWebIconScale,
+              1.0 * _kAnimalWebIconScale * _kNativeMarkerScale,
               0.9 * _kIconScale,
             ],
             ["get", "iconScaleFactor"],
@@ -6414,7 +6394,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           textOffset: [
             "case",
             ["to-boolean", ["get", "icon"]],
-            ["literal", [0, 1.2]],
+            ["literal", [0, 1.2 * _kNativeMarkerScale]],
             ["literal", [0, 0]],
           ],
           iconAllowOverlap: true,
@@ -6454,7 +6434,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _animatedMarkerLayerId,
         SymbolLayerProperties(
           iconImage: ["get", "icon"],
-          iconSize: ["*", 0.8, ["get", "iconScaleFactor"]],
+          iconSize: ["*", 0.8 * _kNativeMarkerScale, ["get", "iconScaleFactor"]],
           iconRotate: ["get", "iconShake"],
           iconRotationAlignment: "viewport",
           iconAnchor: "center",
@@ -6464,7 +6444,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           textAnchor: "top",
-          textOffset: ["literal", [0, 1.2]],
+          textOffset: ["literal", [0, 1.2 * _kNativeMarkerScale]],
           iconAllowOverlap: true,
           textAllowOverlap: true,
           iconIgnorePlacement: true,

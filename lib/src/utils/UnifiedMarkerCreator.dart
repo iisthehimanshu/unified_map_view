@@ -9,6 +9,7 @@ import 'package:unified_map_view/src/config.dart';
 import 'dart:math';
 
 import '../database/cache/cache_controller.dart';
+import 'marker_image_bytes.dart';
 
 /// Device-pixel-ratio used when baking marker PNGs.
 ///
@@ -291,15 +292,7 @@ class UnifiedMarkerCreator {
     if (imageBytes != null || (imageSource != null && imageSource.isNotEmpty)) {
       try {
         Uint8List? bytes = imageBytes;
-        if (bytes == null) {
-          if (imageSource!.startsWith('http')) {
-            final response = await CacheController().fetchWithCache(imageSource);
-            bytes = response;
-          } else {
-            final bd = await rootBundle.load(imageSource);
-            bytes = bd.buffer.asUint8List();
-          }
-        }
+        bytes ??= await loadMarkerImageBytes(imageSource!);
 
         if (bytes != null) {
           // ONE decode, already downscaled.

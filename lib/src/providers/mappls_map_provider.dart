@@ -24,6 +24,7 @@ import 'package:flutter_compass/flutter_compass.dart';
 
 import '../heading/heading_source.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../utils/marker_image_bytes.dart';
 import 'package:http/http.dart' as http;
 
 /// Mappls GL implementation of BaseMapProvider
@@ -1290,15 +1291,14 @@ class MapplsMapProvider extends BaseMapProvider {
         marker.anchor = markerIconWithAnchorWithText.anchor;
         return true;
       } else {
-        Uint8List? iconBytes;
-        if (marker.assetPath!.startsWith('http')) {
-          final response = await CacheController().fetchWithCache(marker.assetPath!);
-          iconBytes = response;
-        } else {
-          final bd = await rootBundle.load(marker.assetPath!);
-          iconBytes = bd.buffer.asUint8List();
+        // URL, bundled asset, or a CMS marker style baked on demand.
+        Uint8List? iconBytes = await loadMarkerImageBytes(marker.assetPath!);
+        if ((iconBytes == null || iconBytes.isEmpty) &&
+            marker.fallbackAssetPath != null &&
+            marker.fallbackAssetPath != marker.assetPath) {
+          iconBytes = await loadMarkerImageBytes(marker.fallbackAssetPath!);
         }
-        if (iconBytes != null) {
+        if (iconBytes != null && iconBytes.isNotEmpty) {
           await controller.addImage(marker.id, iconBytes);
           return true;
         }

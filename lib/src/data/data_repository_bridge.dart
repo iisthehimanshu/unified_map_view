@@ -30,3 +30,5 @@ Future<DataRepository> dataRepository() async {
 
 /// Whether this package set Data_Repository up, so its config is ours to keep.
 bool _setUpHere = false;
+
+bool get dataRepositorySetUpHere => _setUpHere;

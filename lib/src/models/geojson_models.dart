@@ -9,6 +9,7 @@ import '../enums/Theme.dart';
 import '../../unified_map_view.dart';
 import '../config.dart';
 import '../utils/renderingUtilities.dart';
+import '../markerStyles/marker_styles.dart';
 
 export 'dart:typed_data';
 
@@ -466,6 +467,10 @@ class GeoJsonMarker {
       customRendering=true;
       dotAssetPath = LandmarkAssetType.roomDot.assetPath;
     }
+    final styleMatch = assetPath == null
+        ? MarkerStyles.match(feature.properties, feature.buildingId,
+            hasBundledArtwork: asset != null)
+        : null;
 
     if(asset != null){
       assetPath ??= asset.assetPath;
@@ -479,6 +484,16 @@ class GeoJsonMarker {
       if(asset == LandmarkAssetType.gallery){
         customRendering = true;
       }
+    }
+
+    if (styleMatch != null) {
+      assetPath = MarkerStyles.sourceFor(styleMatch);
+      iconName = styleMatch.key;
+      anchor = styleMatch.shape.markerAnchor;
+      textVisibility = styleMatch.textVisible ?? asset?.textVisibility ?? true;
+      // A styled marker is a plain icon: the gallery pill bake does not apply.
+      customRendering = null;
+      feature.properties?['bearing'] = null;
     }
 
     // Exhibitor booth: the company logo stands in for the name. After the
