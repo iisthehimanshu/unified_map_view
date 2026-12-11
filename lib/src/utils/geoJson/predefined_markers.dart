@@ -81,7 +81,7 @@ class PredefinedMarkers{
         assetPath: LandmarkAssetType.source.assetPath,
         iconName: "source",
         priority: true,
-        imageSize: Size(14, 14),
+        imageSize: Size(24, 24),
         anchor: LandmarkAssetType.source.anchor,
       customRendering: true
     );
