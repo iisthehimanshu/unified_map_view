@@ -66,6 +66,7 @@ class MarkerCacheKey {
   final bool pillShadow;
   final Color pillColor;
   final double? pillCornerRadius;
+  final bool reserveLabelSpace;
 
   MarkerCacheKey({
     required this.text,
@@ -85,6 +86,7 @@ class MarkerCacheKey {
     required this.pillShadow,
     required this.pillColor,
     this.pillCornerRadius,
+    this.reserveLabelSpace = true,
   });
 
   @override
@@ -107,7 +109,8 @@ class MarkerCacheKey {
         other.showPillBorder == showPillBorder &&
         other.pillShadow == pillShadow &&
         other.pillColor == pillColor &&
-        other.pillCornerRadius == pillCornerRadius;
+        other.pillCornerRadius == pillCornerRadius &&
+        other.reserveLabelSpace == reserveLabelSpace;
   }
 
   @override
@@ -130,6 +133,7 @@ class MarkerCacheKey {
       pillShadow,
       pillColor,
       pillCornerRadius,
+      reserveLabelSpace,
     );
   }
 }
@@ -191,6 +195,9 @@ class UnifiedMarkerCreator {
     bool pillShadow = false,
     Color pillColor = Colors.white,
     double? pillCornerRadius, // logical dp; null → default stadium radius
+    // Vertical layout only. With no text, false drops the empty pill slot
+    // under the image so a centre anchor lands on the image's centre.
+    bool reserveLabelSpace = true,
     bool useCache = true, // New parameter to optionally disable cache
   }) async {
     // Create cache key
@@ -212,6 +219,7 @@ class UnifiedMarkerCreator {
       pillShadow: pillShadow,
       pillColor: pillColor,
       pillCornerRadius: pillCornerRadius,
+      reserveLabelSpace: reserveLabelSpace,
     );
 
     // Check cache first
@@ -242,6 +250,7 @@ class UnifiedMarkerCreator {
       pillShadow: pillShadow,
       pillColor: pillColor,
       pillCornerRadius: pillCornerRadius,
+      reserveLabelSpace: reserveLabelSpace,
     );
 
     // Store in cache
@@ -272,6 +281,7 @@ class UnifiedMarkerCreator {
     bool pillShadow = false,
     Color pillColor = Colors.white,
     double? pillCornerRadius, // logical dp; null → default stadium radius
+    bool reserveLabelSpace = true,
   }) async {
     final double ratio = markerBakeRatio;
 
@@ -411,12 +421,19 @@ class UnifiedMarkerCreator {
 
       case MarkerLayout.vertical:
         if (markerImage != null) {
-          contentWidthPx =
-              max(actualImageSizePx.width, textWidthPx + pillPaddingH * 2) + // ← pill padding
-                  strokeWidthPx * 2;
+          // An image with no label keeps no pill slot unless asked to: the
+          // slot is empty space under the image, and a centre anchor would
+          // then sit below the image's centre.
+          final bool labelSlot = formattedText.isNotEmpty || reserveLabelSpace;
+          contentWidthPx = (labelSlot
+                  ? max(actualImageSizePx.width,
+                      textWidthPx + pillPaddingH * 2) // ← pill padding
+                  : actualImageSizePx.width) +
+              strokeWidthPx * 2;
           contentHeightPx = actualImageSizePx.height +
-              spacingPx +
-              (textHeightPx + pillPaddingV * 2) + // ← pill padding
+              (labelSlot
+                  ? spacingPx + (textHeightPx + pillPaddingV * 2) // ← pill padding
+                  : 0) +
               strokeWidthPx * 2;
           canvasWidthPx = contentWidthPx;
           canvasHeightPx = contentHeightPx;

@@ -5356,6 +5356,10 @@ class MaplibreMapProvider extends BaseMapProvider {
               : (marker.imageSize ?? const Size(85, 85));
           final Color pillColor =
               isGallery ? Colors.white.withOpacity(0.82) : Colors.white;
+          // Whether a label is ever drawn under the icon. Some types turn the
+          // label on but pass no title (the route source dot).
+          final bool hasLabel =
+              marker.textVisibility && (marker.title ?? "").isNotEmpty;
           // Fetch the source photo once and share it between the with-text
           // and without-text bakes below (each used to independently fetch
           // the same URL/asset, doubling network+disk work per marker).
@@ -5372,6 +5376,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           final String smallIconId = marker.textVisibility
               ? 'small|${marker.assetPath}|${markerImageSize.width}x${markerImageSize.height}'
                   '|$pillFontSize|$isGallery|${customAnchor.dx},${customAnchor.dy}'
+                  '|$hasLabel'
               // Label hidden → the "with text" bake has text "" too, so the two
               // are byte-identical and the small variant just aliases the main.
               : marker.id;
@@ -5388,6 +5393,9 @@ class MaplibreMapProvider extends BaseMapProvider {
               imageSource: marker.assetPath,
               imageBytes: sourceBytes,
               layout: MarkerLayout.vertical,
+              // No label (source dot, user puck …): centre on the image
+              // itself rather than on an empty label slot beneath it.
+              reserveLabelSpace: hasLabel,
               textFormat: TextFormat.smartWrap,
               textColor: const Color(0xff000000),
               customAnchor: customAnchor,
@@ -5414,6 +5422,9 @@ class MaplibreMapProvider extends BaseMapProvider {
                 pillShadow: isGallery,
                 pillColor: pillColor,
                 pillCornerRadius: isGallery ? 10.0 : null,
+                // Same slot as the main bake, so the icon doesn't jump when
+                // the zoom swaps between the two.
+                reserveLabelSpace: hasLabel,
               ),
           ]);
           final markerIconWithAnchorWithText = iconResults[0];
