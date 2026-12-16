@@ -105,7 +105,8 @@ all its members; controlling a **member** overrides just that one.
 | `priority-marker-layer` | `priorityMarkers` | Source & destination pins (never hidden by filters) |
 | `section-markers-layer` | `sectionLabels` | Section name labels |
 | `subSection-markers-layer` | `subSectionLabels` | Sub-section name labels |
-| `patch-above-markers-layer` | `venueLabel` | Venue name label shown when zoomed out |
+| `patch-above-markers-layer` | `venueLabel` | Building name labels, drawn with the building patches (§1a) |
+| `patch-above-campus-markers-layer` | `venueLabel` | Campus name label, drawn with the campus patch (§1a) |
 
 ### polygons (family)
 | Style layer id | Group (member) | What it draws |
@@ -117,6 +118,46 @@ all its members; controlling a **member** overrides just that one.
 > `sections`, `subSections`, `venueBoundary` polygon members exist in the
 > taxonomy but their style layers are currently commented out in
 > `_layerGroups`, so they render nothing today.
+>
+> Not in the taxonomy, but addressable by id: `section-polygon-layer`,
+> `patch-below-polygon-layer` (every `Boundary`, under the rooms, always
+> drawn), `patch-above-polygon-layer` (each building's `Boundary`, over it) and
+> `patch-above-campus-polygon-layer` (the campus `Boundary`). See §1a for when each is drawn.
+
+### 1a. What is drawn at which zoom
+
+Sections, patches and everything they cover follow one rule, keyed on three
+zooms `sectionZoom > buildingPatchZoom > campusPatchZoom`:
+
+| Zoom | Drawn | Hidden |
+|---|---|---|
+| `≥ sectionZoom` | rooms, landmarks, patch below the buildings | sections, every patch above |
+| `buildingPatchZoom … sectionZoom` | + sections and their labels | rooms and landmarks under a section (`sectionId` on the landmark) |
+| `campusPatchZoom … buildingPatchZoom` | + patch above each building and its name; every other element stays (rooms sit under the patch, landmarks draw over it), including those that were under a section | sections and their labels fade away |
+| `< campusPatchZoom` | patch above the campus and its name | every room and landmark; building patches and their names fade away |
+
+Each tier hands over to the next: sections, building patches and the campus
+patch are never drawn together, except while two cross-fade at an edge. For
+that half level, label collisions go campus name > building names > section
+names: the three label layers are stacked in that order above every landmark
+layer (MapLibre places symbol layers top-down). Each label layer is only placed
+within its own tier, so a hidden label never knocks out a landmark.
+
+"Campus" is the building whose id is `VenueData.campusBuildingId`
+(`UnifiedMapController.setCampusBuildingId`, set when a venue loads); every
+other building's `Boundary` is a building patch. A room polygon is "under a
+section" when its landmark carries a `sectionId` (`GeoJsonLoader` copies it
+onto the polygon).
+
+The three zooms are public fields on `MaplibreMapProvider`. Left null they are
+derived from the venue: `campusPatchZoom` is two levels under the zoom that
+fits its boundaries on screen, `buildingPatchZoom` one level above that, and
+`sectionZoom` one above that. Set any of them before the venue renders to pin
+it; the order is enforced, so a partial override cannot cross the tiers.
+
+Known limit: fill-extrusion opacity cannot vary per feature, so in 3D every
+extruded room hides at `campusPatchZoom` (including ones under a section,
+which show through the section while it is drawn).
 
 ### route (family)
 | Style layer id | Group (member) | What it draws |
@@ -522,15 +563,16 @@ exactly as it did before any of this existed. Pinned by
 
 ## 5. The fade toggle
 
-`controller.setFade(bool)` turns off the zoom fade ramp on markers and the venue
-boundary — the per-venue curves computed in `_refreshPatchAboveOpacity` and
-`_refreshMarkerLayerMinZooms`. With it off, those interpolate expressions
-collapse to a flat, fully-opaque value and the labels pop in and out instead of
-dissolving.
+`controller.setFade(bool)` turns off the cross-fade at each zoom-tier edge
+(§1a). With it on, each edge dissolves over half a zoom level; with it off, the
+curves become steps and everything switches exactly at the edge.
 
-Zoom **ranges** are deliberately left alone: the venue name still stops drawing
-above its `maxzoom`, so nothing that was hidden becomes visible. Only the
-dissolve goes.
+Only the dissolve changes: what is drawn at which zoom is the same either way.
+
+One exception to the half-level dissolve: at the campus edge (y → z) markers
+fade over 0.15 of a level (`_kMarkerCampusFadeSpan`), so zooming out they are
+gone while the campus patch is still only a third drawn, rather than
+lingering over it.
 
 Config key: `fade`. Provider hook: `BaseMapProvider.setFade`, implemented by the
 MapLibre provider and a no-op elsewhere.

@@ -145,8 +145,21 @@ class UnifiedMapController extends ChangeNotifier {
   /// Register a custom map provider
   /// This allows adding new map providers without modifying the package
   void registerCustomProvider(MapProvider provider, BaseMapProvider implementation) {
+    implementation.campusBuildingId = _campusBuildingId;
     _providers[provider] = implementation;
     notifyListeners();
+  }
+
+  String? _campusBuildingId;
+
+  /// Tells every provider which building is the campus, so its `Boundary`
+  /// draws as the campus patch rather than as a building patch. Call before
+  /// the venue's features are added.
+  void setCampusBuildingId(String? id) {
+    _campusBuildingId = id;
+    for (final provider in _providers.values) {
+      provider.campusBuildingId = id;
+    }
   }
 
   /// Get current map provider

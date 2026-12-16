@@ -205,6 +205,7 @@ class AnnotationController{
     }
     _venueData = PerfTrace.time('VenueData parse',
         () => VenueData(venueName, apiData, buildingData, floorConfigs: floorConfigs));
+    _unifiedMapController.setCampusBuildingId(_venueData.campusBuildingId);
     _shareEnabledBuildingIds = {
       for (final building in _venueData.buildingData.buildings ?? <Building>[])
         if (building.features.contains('SHARE_MY_LOCATION')) building.id,

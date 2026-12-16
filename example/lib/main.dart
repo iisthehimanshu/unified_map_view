@@ -162,7 +162,7 @@ class _GeoJsonMapScreenState extends State<GeoJsonMapScreen> {
     super.initState();
     _unifiedMapController = UnifiedMapController(
         initialProvider: MapProvider.mapLibre,
-        venueName: 'DLF Mall of India',
+        venueName: 'BharatMandapam',
         initialLocation: UnifiedCameraPosition(
           mapLocation: MapLocation(latitude: 21.7679, longitude: 78.8718), // Delhi
           zoom: 3.0,
@@ -170,7 +170,7 @@ class _GeoJsonMapScreenState extends State<GeoJsonMapScreen> {
           tilt: 0.0
         ),
       // onReadyLandmarkSelectionID: "2_MID_193",
-      url: "https://maps.iwayplus.in",
+      url: "https://dev.iwayplus.in",
       languageCode: "hi",
         providers: {MapProvider.mapLibre: MaplibreMapProvider(),
           MapProvider.mappls: MapplsMapProvider()},
@@ -363,304 +363,21 @@ class _GeoJsonMapScreenState extends State<GeoJsonMapScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('GeoJSON Map Example'),
-        actions: [
-          if (_isLoading)
-            const Center(
-              child: Padding(
-                padding: EdgeInsets.all(16.0),
-                child: SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            ),
-        ],
-      ),
-      body: Column(
-        children: [
-          // Controls
-          Container(
-            padding: const EdgeInsets.all(16),
-            color: Colors.grey.shade100,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Text(
-                  'Map Provider:',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: () => _unifiedMapController.switchProvider(MapProvider.google),
-                        icon: const Icon(Icons.map, size: 16),
-                        label: const Text('Google'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: () => _unifiedMapController.switchProvider(MapProvider.mappls),
-                        icon: const Icon(Icons.layers, size: 16),
-                        label: const Text('Mappls'),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: (){
-                          localizeUser();
-                        },
-                        icon: const Icon(Icons.my_location, size: 16),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.blue,
-                          foregroundColor: Colors.white,
-                        ),
-                        label: const Text('Localize User'),
-                      ),
-                    ),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: (){
-                          _unifiedMapController.addPath(path: path);
-                          _unifiedMapController.annotatePath(bids: ["65d88662db333f894570bad3"], sourceFloor: 0);
-                        },
-                        icon: const Icon(Icons.play_arrow, size: 16),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.green,
-                          foregroundColor: Colors.white,
-                        ),
-                        label: const Text('Add Path'),
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      onPressed: _isLoading
-                          ? null
-                          : () async {
-                        await _unifiedMapController.clearPath();
-                        await _unifiedMapController.deSelectLocation();
-                      },
-                      icon: const Icon(Icons.refresh),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.red,
-                        foregroundColor: Colors.white,
-                      ),
-                      label: const Text('Clear'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: moveUser,
-                        icon: const Icon(Icons.directions_walk, size: 16),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.deepPurple,
-                          foregroundColor: Colors.white,
-                        ),
-                        label: const Text('Move User'),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: _stopMovingUser,
-                        icon: const Icon(Icons.stop, size: 16),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: Colors.orange,
-                          foregroundColor: Colors.white,
-                        ),
-                        label: const Text('Stop'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          // ── layer-policy test harness ──────────────────────────────────
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            color: Colors.amber.shade50,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // SingleChildScrollView(
-                //   scrollDirection: Axis.horizontal,
-                //   child: Row(children: [
-                //     const Text('grey: ',
-                //         style: TextStyle(
-                //             fontSize: 11, fontWeight: FontWeight.bold)),
-                //     Switch(
-                //       value: _greyscale,
-                //       onChanged: (v) {
-                //         setState(() => _greyscale = v);
-                //         _unifiedMapController.setGreyscale(v);
-                //         print('HARNESS greyscale -> $v');
-                //       },
-                //       materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                //     ),
-                //     const SizedBox(width: 12),
-                //     TextButton(
-                //       onPressed: () => _unifiedMapController.setMapFade(true),
-                //       child: const Text('fade now',
-                //           style: TextStyle(fontSize: 11)),
-                //     ),
-                //     TextButton(
-                //       onPressed: () => _unifiedMapController.setMapFade(false),
-                //       child: const Text('unfade',
-                //           style: TextStyle(fontSize: 11)),
-                //     ),
-                //     const SizedBox(width: 12),
-                //     const Text('types: ',
-                //         style: TextStyle(
-                //             fontSize: 11, fontWeight: FontWeight.bold)),
-                //     if (_availableTypes.isEmpty)
-                //       TextButton(
-                //         onPressed: _refreshAvailableTypes,
-                //         child: const Text('load types',
-                //             style: TextStyle(fontSize: 11)),
-                //       ),
-                //     ..._availableTypes.map(_typeChip),
-                //     // Exercises the BROAD path: a compile-time constant that
-                //     // no venue spells exactly, matched by substring. Here it
-                //     // should catch Male/Female/Accessible Washroom together.
-                //     TextButton(
-                //       onPressed: () async {
-                //         setState(() {
-                //           _markerTypes
-                //             ..clear()
-                //             ..add(MarkerTypes.washroom);
-                //         });
-                //         await _unifiedMapController
-                //             .showMarkerTypes({MarkerTypes.washroom});
-                //         print('HARNESS marker types -> '
-                //             'MarkerTypes.washroom (broad)');
-                //       },
-                //       child: const Text('const: washroom',
-                //           style: TextStyle(fontSize: 11)),
-                //     ),
-                //     if (_availableTypes.isNotEmpty)
-                //       TextButton(
-                //         onPressed: () async {
-                //           setState(_markerTypes.clear);
-                //           await _unifiedMapController.clearMarkerTypeFilter();
-                //           print('HARNESS marker types -> ALL');
-                //         },
-                //         child: const Text('all types',
-                //             style: TextStyle(fontSize: 11)),
-                //       ),
-                //   ]),
-                // ),
-                // ── config file ──────────────────────────────────────
-                Row(children: [
-                  const SizedBox(width: 8),
-                  TextButton.icon(
-                    onPressed: _reloadingConfig ? null : _reloadConfig,
-                    icon: _reloadingConfig
-                        ? const SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.description, size: 14),
-                    label: const Text('reload config',
-                        style: TextStyle(fontSize: 11)),
-                  ),
-                ]),
-                if (_configWarnings.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(
-                      'config warnings:\n  ${_configWarnings.join("\n  ")}',
-                      style: TextStyle(
-                          fontSize: 10, color: Colors.orange.shade900),
-                    ),
-                  ),
-                // SingleChildScrollView(
-                //   scrollDirection: Axis.horizontal,
-                //   child: Row(children: [
-                //     _presetChip('all', MapLayerPolicy.all),
-                //     _presetChip('polygonsOnly', MapLayerPolicy.polygonsOnly),
-                //     _presetChip(
-                //         'polygonsOnlyNoTap', MapLayerPolicy.polygonsOnlyNoTap),
-                //     // Control for the tap gate: pixel-identical to `all`, but
-                //     // every group inert. Isolates tappability from visibility.
-                //     _presetChip(
-                //         'allNoTap',
-                //         const MapLayerPolicy({
-                //           MapLayer.markers: MapLayerState.untappable,
-                //           MapLayer.polygons: MapLayerState.untappable,
-                //           MapLayer.selection: MapLayerState.untappable,
-                //           MapLayer.userLocation: MapLayerState.untappable,
-                //           MapLayer.route: MapLayerState.untappable,
-                //         })),
-                //   ]),
-                // ),
-                Row(children: [
-                  const Text('polygons opacity  ',
-                      style: TextStyle(fontSize: 11)),
-                  Expanded(
-                    child: Slider(
-                      value: _polygonOpacity,
-                      min: 0.0,
-                      max: 1.0,
-                      divisions: 10,
-                      label: _polygonOpacity.toStringAsFixed(1),
-                      onChanged: (v) {
-                        setState(() {
-                          _polygonOpacity = v;
-                          _polygonOverridden = true;
-                        });
-                        _unifiedMapController.setLayer(MapLayer.polygons,
-                            opacity: v);
-                      },
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        _polygonOpacity = 1.0;
-                        _polygonOverridden = false;
-                      });
-                      _unifiedMapController.setLayer(MapLayer.polygons,
-                          clearOpacity: true);
-                    },
-                    child: const Text('clear', style: TextStyle(fontSize: 11)),
-                  ),
-                ]),
-              ],
-            ),
-          ),
-          // Map
-          Expanded(
-            child: Stack(
-              children: [
-                UnifiedMapWidget(controller: _unifiedMapController),
-                Positioned(bottom: 150,
-                right: 16,
-                child: Column(
-                  children: [
-                    FloorSpeedDial(controller: _unifiedMapController),
-                    SizedBox(height: 12,),
-                    ExtrusionToggleButton(controller: _unifiedMapController)
-                  ],
-                ),)
-              ],
-            ),
-          ),
-        ],
+      body:  Expanded(
+        child: Stack(
+          children: [
+            UnifiedMapWidget(controller: _unifiedMapController),
+            Positioned(bottom: 150,
+              right: 16,
+              child: Column(
+                children: [
+                  FloorSpeedDial(controller: _unifiedMapController),
+                  SizedBox(height: 12,),
+                  ExtrusionToggleButton(controller: _unifiedMapController)
+                ],
+              ),)
+          ],
+        ),
       ),
     );
   }

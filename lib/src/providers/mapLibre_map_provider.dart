@@ -37,6 +37,10 @@ import '../utils/marker_image_bytes.dart';
 /// natively use. Returns [base] unchanged when no override applies.
 typedef _OpacityResolver = dynamic Function(dynamic base);
 
+/// The three zoom edges of the section / building patch / campus patch rule.
+/// See the "Zoom tiers" notes in [MaplibreMapProvider].
+typedef _ZoomTiers = ({double section, double building, double campus});
+
 /// Everything a custom-rendering marker needs registered with the map style,
 /// kept so a style reload — which wipes every addImage() call — can re-upload
 /// without re-fetching the source photo or re-entering the bake path.
@@ -103,7 +107,11 @@ class MaplibreMapProvider extends BaseMapProvider {
   final String _animatedMarkerSourceId = 'animated-marker-source';
   final String _animatedMarkerLayerId = 'animated-marker-layer';
   final String _sectionMarkerLayerId = 'section-markers-layer';
+  /// Building names, drawn with the patch above each building.
   final String _patchAboveMarkerLayerId = 'patch-above-markers-layer';
+  /// The campus name, drawn with the patch above the campus.
+  final String _patchAboveCampusMarkerLayerId =
+      'patch-above-campus-markers-layer';
   final String _subSectionMarkerLayerId = 'subSection-markers-layer';
   final String _overlapOverrideMarkerLayerId = 'overlap-override-markers-layer';
 
@@ -155,7 +163,11 @@ class MaplibreMapProvider extends BaseMapProvider {
   final String _selectedPlainPolygonLayerId = 'selected-plain-polygon-layer';
   final String _selectedExtrudedPolygonLayerId = 'selected-extruded-polygon-layer';
   final String _patchBelowPolygonLayerId = 'patch-below-polygon-layer';
+  /// Patch drawn over each building (not the campus) — see "Zoom tiers".
   final String _patchAbovePolygonLayerId = 'patch-above-polygon-layer';
+  /// Patch drawn over the campus, under the building patches.
+  final String _patchAboveCampusPolygonLayerId =
+      'patch-above-campus-polygon-layer';
   final String _sectionPolygonLayerId = 'section-polygon-layer';
   final String _subSectionPolygonLayerId = 'subSection-polygon-layer';
   final String _extrudedPolygonLayerId = 'extruded-polygon-layer';
@@ -295,6 +307,7 @@ class MaplibreMapProvider extends BaseMapProvider {
     _sectionMarkerLayerId: MapLayer.sectionLabels,
     _subSectionMarkerLayerId: MapLayer.subSectionLabels,
     _patchAboveMarkerLayerId: MapLayer.venueLabel,
+    _patchAboveCampusMarkerLayerId: MapLayer.venueLabel,
     // polygons
     _normalPolygonLayerId: MapLayer.rooms,
     _patternPolygonLayerId: MapLayer.rooms,
@@ -302,6 +315,7 @@ class MaplibreMapProvider extends BaseMapProvider {
     // _subSectionPolygonLayerId: MapLayer.subSections,
     // _patchBelowPolygonLayerId: MapLayer.venueBoundary,
     // _patchAbovePolygonLayerId: MapLayer.venueBoundary,
+    // _patchAboveCampusPolygonLayerId: MapLayer.venueBoundary,
     _extrudedPolygonLayerId: MapLayer.extrusions,
     // polylines
     _pathSolidLayerId: MapLayer.routeLine,
@@ -429,7 +443,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// For the call sites that build their property set OUTSIDE [_layerProps] and
   /// so have not been through [_withStyleOverrides] already — the ones that
   /// deliberately push a PARTIAL set: the native branch of
-  /// [_refreshMarkerLayerMinZooms], and greyscale's raster saturation. A partial
+  /// [_applyZoomTiers], and greyscale's raster saturation. A partial
   /// push must still carry the host's overrides, or it silently undoes them
   /// until the next full re-apply.
   ///
@@ -463,7 +477,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// Registers [layerId]'s full property set without pushing it.
   ///
   /// For the handful of call sites that deliberately push a *partial* set —
-  /// the native branch of [_refreshMarkerLayerMinZooms] — so that a later
+  /// the native branch of [_applyZoomTiers] — so that a later
   /// policy re-apply regenerates the state that branch intended rather than the
   /// creation-time one.
   void _registerLayerProps<P extends LayerProperties>(
@@ -631,7 +645,6 @@ class MaplibreMapProvider extends BaseMapProvider {
   bool _isFurnitureExtrusionAdded = false;
 
   Size? _screenSize;
-  double? _fadeOutZoom;
 
   // ---------------------------------------------------------------------------
   // Priority collision key
@@ -664,7 +677,7 @@ class MaplibreMapProvider extends BaseMapProvider {
 
   @override
   /// Captured from [buildMap]'s config, because `config` is a parameter there
-  /// rather than a field and [_refreshPatchAboveOpacity] — which is where the
+  /// rather than a field and [_applyZoomTiers] — which is where the
   /// venue actually finishes drawing — cannot reach it.
   void Function()? _onVenueRenderedCb;
 
@@ -750,57 +763,49 @@ class MaplibreMapProvider extends BaseMapProvider {
                 // layers are already excluded by MapLibre's own query, so
                 // `visible: false` implies untappable for free.
                 //
-                // Zoom-aware: while the section patches are up, the markers
-                // grouped under a sectionId are faded to 0 but still placed, so
-                // they are left out of the query (the text layer mixes both
-                // kinds, so its sectioned features are filtered out below), and
-                // the section labels — not otherwise tappable — are added.
+                // Zoom-aware (see "Zoom tiers"): a landmark covered by a
+                // section or a patch is faded to 0 but still placed, so the
+                // query is filtered down to the landmarks drawn at this zoom.
+                // A query filter applies to every layer in the call, so the
+                // location pucks — never covered — are queried on their own.
                 final zoom = controller.cameraPosition?.zoom;
-                final sectionShown = _sectionShownAt(zoom);
-                final sectionIdHidden = _sectionIdMarkersHiddenAt(zoom);
-                // Zoomed out under the boundary patch, every venue marker has
-                // faded out too; only the location pucks stay tappable.
-                final underPatch = _underBoundaryPatchAt(zoom);
-                final tappableMarkerLayers = <String>[
-                  if (!sectionIdHidden && !underPatch) _normalTextMarkerLayerId,
-                  if (!sectionIdHidden && !underPatch)
+                final landmarkFilter = _landmarkTapFilterAt(zoom);
+                final sectionsTappable = _sectionsTappableAt(zoom);
+                final tappableLandmarkLayers = <String>[
+                  if (!landmarkFilter.none) ...[
+                    _normalTextMarkerLayerId,
                     "$_normalIconMarkerLayerId-withSectionId",
-                  if (sectionShown) _sectionMarkerLayerId,
-                  if (!underPatch) ...[
                     "$_normalIconMarkerLayerId-withoutSectionId",
                     _fixedMarkerLayerId,
                     _customRenderingMarkerLayerId,
                     _priorityMarkerLayerId,
                   ],
+                ].where(_tapAllowedForLayer).toList();
+                final tappablePuckLayers = <String>[
                   _rotationMarkerLayerId,
                   _faceUserMarkerLayerId,
+                  // Section labels are drawn exactly while the sections are.
+                  if (sectionsTappable) _sectionMarkerLayerId,
                 ].where(_tapAllowedForLayer).toList();
 
                 // An empty layer list is NOT "query nothing" — MapLibre drops
                 // the `layers` option entirely and queries the whole style,
                 // basemap raster included. Skip the call instead.
-                final layerFeatures = tappableMarkerLayers.isEmpty
+                final landmarkFeatures = tappableLandmarkLayers.isEmpty
                     ? const <dynamic>[]
                     : await controller.queryRenderedFeatures(
                         point,
-                        tappableMarkerLayers,
+                        tappableLandmarkLayers,
+                        landmarkFilter.filter,
+                      );
+                final puckFeatures = tappablePuckLayers.isEmpty
+                    ? const <dynamic>[]
+                    : await controller.queryRenderedFeatures(
+                        point,
+                        tappablePuckLayers,
                         null,
                       );
-                // The text layer's unsectioned markers stay tappable. Queried
-                // on its own because a query filter applies to every layer in
-                // the call, and the other layers' sectionId markers (fixed,
-                // custom-rendering, …) are not hidden. It is the top-most
-                // marker layer, so its hits go first.
-                final textFeatures = sectionIdHidden &&
-                        !underPatch &&
-                        _tapAllowedForLayer(_normalTextMarkerLayerId)
-                        ? await controller.queryRenderedFeatures(
-                            point,
-                            [_normalTextMarkerLayerId],
-                            ["!", ["to-boolean", ["get", "sectionId"]]],
-                          )
-                        : const <dynamic>[];
-                final markerFeatures = [...textFeatures, ...layerFeatures];
+                final markerFeatures = [...landmarkFeatures, ...puckFeatures];
 
                 print("queryRenderedFeatures count: ${markerFeatures.length}");
 
@@ -819,9 +824,9 @@ class MaplibreMapProvider extends BaseMapProvider {
                   }
                 }
 
-                // While the section patches are up they are drawn over every
-                // flat polygon, so they take the tap ahead of the rooms below.
-                if (sectionShown) {
+                // While the sections are drawn they sit over every flat room,
+                // so they take the tap ahead of the rooms below.
+                if (sectionsTappable) {
                   final tappedSection = _hitTestPolygons(
                     coordinates.latitude,
                     coordinates.longitude,
@@ -838,16 +843,18 @@ class MaplibreMapProvider extends BaseMapProvider {
                   }
                 }
 
-                // Under the boundary patch the rooms have faded out with the
-                // markers, but the hit test runs on the in-memory shapes, not on
-                // what is drawn — so stop here, before both polygon paths below
-                // (the hit test and the rendered-feature fallthrough).
-                if (underPatch) return;
+                // The hit test runs on the in-memory shapes, not on what is
+                // drawn, so a room hidden under its section or the campus
+                // patch is skipped — on both polygon paths below.
+                bool polygonShown(GeoJsonPolygon p) =>
+                    _isFeatureShownAt(_isUnderSection(p), zoom);
 
                 final tappedPolygon = _hitTestPolygons(
                   coordinates.latitude,
                   coordinates.longitude,
-                  allow: (p) => _tapAllowedForGroup(_polygonGroupFor(p)),
+                  allow: (p) =>
+                      _tapAllowedForGroup(_polygonGroupFor(p)) &&
+                      polygonShown(p),
                 );
 
                 print("tappedPolygon.id ${tappedPolygon?.id}");
@@ -872,6 +879,7 @@ class MaplibreMapProvider extends BaseMapProvider {
                   if (polygonId != null &&
                       !polygonId.toLowerCase().contains("boundary")) {
                     final matched = _findPolygonById(polygonId, polygonId);
+                    if (matched != null && !polygonShown(matched)) return;
                     _selectFromTap(
                       controller,
                       polygonId,
@@ -1071,9 +1079,9 @@ class MaplibreMapProvider extends BaseMapProvider {
                 // is not done loading" race [_retryIfStyleLoading] retries,
                 // now possible again if that retry's own bound is exceeded)
                 // was uncaught, which aborted the rest of this callback —
-                // screenSize/_refreshPatchAboveOpacity below would silently
-                // never run. Furniture failing is cosmetic; skipping the
-                // patch-above refresh is not, so this is best-effort same as
+                // screenSize/_applyZoomTiers below would silently never
+                // run. Furniture failing is cosmetic; skipping the zoom
+                // tiers is not, so this is best-effort same as
                 // the icon rebake above.
                 try {
                   await _enableFurnitureLayer(_controller!);
@@ -1083,7 +1091,7 @@ class MaplibreMapProvider extends BaseMapProvider {
                 }
               }
               _screenSize = MediaQuery.of(context).size;
-              await _refreshPatchAboveOpacity(_controller!, screenSize: _screenSize);
+              await _applyZoomTiers(_controller!);
             }
           },
           onCameraIdle: () async {
@@ -1301,11 +1309,10 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(
             _fixedMarkerLayerId,
             (op) => _fixedMarkerLayerProps(
-                  // Same fade as _refreshMarkerLayerMinZooms pushes; this
-                  // used to reset it to the creation ramp / none on every
-                  // 2D/3D toggle.
-                  iconOpacity: op(_markerVenueFade()),
-                  textOpacity: op(_markerVenueFade()),
+                  // Same tier curve as at creation; this used to reset it to
+                  // the creation ramp / none on every 2D/3D toggle.
+                  iconOpacity: _markerOpacity(op),
+                  textOpacity: _markerOpacity(op),
                   visibility: _visibility(_fixedMarkerLayerId,
                       internalVisible: !isEnabled),
                 )),
@@ -1340,7 +1347,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             ],
             visibility: _visibility(_furnitureFillLayerId,
                 internalVisible: !isEnabled),
-            fillOpacity: _hiddenUnderSectionOpacity(op),
+            fillOpacity: _revealedFromOpacity(op, 1.0, _zoomTiers.section),
           )),
         );
       } catch (_) {}
@@ -1449,191 +1456,277 @@ class MaplibreMapProvider extends BaseMapProvider {
     }
   }
 
-  /// Upper zoom edge for the flat "section" fill (the coloured campus patches
-  /// that sit on top of the buildings). At this zoom the patches are gone and
-  /// the buildings show unobstructed; they ramp out over the 0.2 levels below
-  /// it. The *lower* edge is not fixed — the patches stay visible all the way
-  /// down until the "<venue name>" boundary layer fades in, then hand off to
-  /// it. Tune per venue via `_maplibreProvider.sectionLayerMaxZoom = ...`
-  /// before the map is built.
+  // ---------------------------------------------------------------------------
+  // Zoom tiers
+  //
+  // Everything that comes and goes with zoom follows ONE rule, keyed on three
+  // zooms, sectionZoom > buildingPatchZoom > campusPatchZoom:
+  //
+  //   zoom >= section              rooms, landmarks and the patch below the
+  //                                buildings. No sections, no patch above.
+  //   building <= zoom < section   sections and their labels appear. Polygons
+  //                                and markers under a section (`sectionId` on
+  //                                the landmark) hide.
+  //   campus <= zoom < building    the patch above each building and its label
+  //                                appear; sections fade away. Every other
+  //                                element stays — including those that were
+  //                                under a section, now that it is gone.
+  //   zoom < campus                the patch above the campus and its label
+  //                                appear; the building patches fade away, and
+  //                                rooms and landmarks hide under the campus.
+  //
+  // So rooms and landmarks are drawn down to [campusPatchZoom], minus the
+  // section tier for those under a section ([_featureShownAt]); the campus
+  // patch and label are drawn BELOW one zoom ([_coveredOpacity]); sections and
+  // building patches inside one tier ([_windowOpacity]). Every opacity curve,
+  // label zoom range and tap check below is derived from those zooms.
+  //
+  // "Building" vs "campus" is the `Boundary` polygon / landmark's building:
+  // the campus is [campusBuildingId], every other building is a building.
+  // ---------------------------------------------------------------------------
+
+  /// Zoom from which sections disappear and the venue shows its rooms (the
+  /// edge between the first two tiers). Null derives it from the venue: one
+  /// level above [buildingPatchZoom]. Set before the venue renders.
+  double? sectionZoom;
+
+  /// Zoom below which every building is drawn as a single patch with its
+  /// name. Null derives it from the venue: one level above [campusPatchZoom].
+  double? buildingPatchZoom;
+
+  /// Zoom below which the campus is drawn as a single patch with its name.
+  /// Null derives it from the venue: two levels under the zoom that fits the
+  /// venue's boundaries on screen.
+  double? campusPatchZoom;
+
+  @Deprecated('Use sectionZoom. Has no effect.')
   double sectionLayerMaxZoom = 18.0;
-
-  /// Fallback lower edge used only before the venue's real fit zoom is known
-  /// (i.e. for the section layer's initial creation, before
-  /// [_refreshPatchAboveOpacity] runs).
+  @Deprecated('Use sectionZoom. Has no effect.')
   double sectionLayerMinZoom = 15.0;
-
-  /// Zoom at which plain building-name labels (text-only markers, and the
-  /// icon+text markers grouped under a sectionId) start to appear. Was a hard
-  /// 18.0; lowered so the building name is already readable while the coloured
-  /// section patch is still up (the patch spans up to [sectionLayerMaxZoom]).
+  @Deprecated('Use sectionZoom. Has no effect.')
   double buildingLabelMinZoom = 17.0;
 
-  /// Opacity `interpolate` expression for the section fill / labels.
+  /// Zoom span over which a tier edge cross-fades while the zoom fade is on:
+  /// a patch is fully drawn at `edge - span` and gone at `edge`; what it
+  /// covers does the opposite.
+  static const double _kTierFadeSpan = 0.5;
+
+  /// The markers' own, shorter fade at the campus edge (y → z). Zooming out,
+  /// they start fading as the campus patch does but are gone after this much,
+  /// instead of lingering over the half-drawn patch for the whole
+  /// [_kTierFadeSpan].
+  static const double _kMarkerCampusFadeSpan = 0.15;
+
+  /// Feature flags the per-feature curves switch on. Written by
+  /// [_updatePolygonSource] and the marker feature builder.
+  static const List<dynamic> _kUnderSection = [
+    "to-boolean", ["get", "sectionId"]
+  ];
+  static const List<dynamic> _kOnCampus = ["to-boolean", ["get", "campus"]];
+
+  /// The tier edges in force, derived from the venue by [_applyZoomTiers].
+  /// Null until the venue's polygons are known.
+  _ZoomTiers? _tiers;
+
+  /// [_tiers], or the host's values over a placeholder venue before then.
+  _ZoomTiers get _zoomTiers => _tiers ?? _deriveTiers(null);
+
+  /// The three edges for a venue whose boundaries fit on screen at [fitZoom].
+  /// Host overrides win; the order section >= building >= campus is enforced
+  /// so a partial override cannot leave the tiers crossed.
+  _ZoomTiers _deriveTiers(double? fitZoom) {
+    final base = (fitZoom ?? 17.0) - 2.0;
+    final section = sectionZoom ?? base + 2.0;
+    final building = min(buildingPatchZoom ?? base + 1.0, section);
+    final campus = min(campusPatchZoom ?? base, building);
+    return (section: section, building: building, campus: campus);
+  }
+
+  /// The polygons the venue's tiers are derived from: its boundaries, or
+  /// every polygon when it has none.
+  List<GeoJsonPolygon> get _tierBasis {
+    final boundaries = _polygons
+        .where((p) =>
+            p.properties?['type']?.toString().toLowerCase() == 'boundary')
+        .toList();
+    return boundaries.isNotEmpty ? boundaries : _polygons;
+  }
+
+  /// Whether the feature with composite key [id] belongs to the campus.
+  bool _isCampusFeature(String id) {
+    final campus = campusBuildingId;
+    if (campus == null) return false;
+    return GeoJsonUtils.extractKeyValueMap(id)['buildingID'] == campus;
+  }
+
+  /// Whether [p]'s landmark sits in a section (see GeoJsonLoader).
+  bool _isUnderSection(GeoJsonPolygon p) =>
+      (p.properties?['sectionId']?.toString() ?? '').isNotEmpty;
+
+  /// How much of a room / landmark shows at [zoom], 0..1.
   ///
-  /// Visible from [lowEdge] (where the boundary layer hands off) up to
-  /// [sectionLayerMaxZoom] (where the buildings take over), fading in/out over
-  /// a short ramp at each end. [lowEdge] defaults to [sectionLayerMinZoom]; the
-  /// runtime refresh passes the venue's boundary fade-out zoom so the patches
-  /// only disappear on zoom-out once the "<venue name>" layer appears.
-  List<dynamic> _sectionZoomWindowOpacity({double? lowEdge}) {
-    final hi = sectionLayerMaxZoom;
-    final loFull = lowEdge ?? sectionLayerMinZoom;
-    // Keep the four zoom stops strictly increasing regardless of tuning.
-    final a = loFull - 0.2;
-    final b = max(loFull, a + 0.01);
-    final c = max(hi - 0.2, b + 0.01);
-    final d = max(hi, c + 0.01);
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      a, 0.0,
-      b, 1.0,
-      c, 1.0,
-      d, 0.0,
-    ];
-  }
-
-  /// Inverse of the section fill's zoom-out ramp: 0 while the section patches
-  /// are drawn, rising to the layer's normal opacity as they fade away.
+  /// Everything is drawn down to [campusPatchZoom], where the campus patch
+  /// covers it. One under a section is additionally hidden while its section
+  /// is drawn (the section tier), and comes back once the section has faded
+  /// away under the building patches.
   ///
-  /// Flat polygons sit below the section layer, so the opaque patch covers
-  /// them by itself. The furniture 3D models and the icon markers grouped
-  /// under a `sectionId` sit ABOVE it and would otherwise draw on top of the
-  /// patch, so they fade out on this curve instead. Mirrors the stops pushed
-  /// by [_refreshPatchAboveOpacity] (`fadeOutZoom + 1.5 → + 2.0`); before
-  /// that has run it mirrors the section layer's creation ramp (17 → 17.5).
+  /// [campusSpan] is how long it takes to go at the campus edge: the tier
+  /// fade for rooms, [_kMarkerCampusFadeSpan] for markers.
+  double _featureShownAt(bool underSection, double zoom,
+      {double campusSpan = _kTierFadeSpan}) {
+    final t = _zoomTiers;
+    final uncovered = _shownFrom(t.campus, zoom, span: campusSpan);
+    if (!underSection) return uncovered;
+    final sectionDrawn =
+        _shownFrom(t.building, zoom) * (1.0 - _shownFrom(t.section, zoom));
+    return uncovered * (1.0 - sectionDrawn);
+  }
+
+  /// [_featureShownAt] as a yes/no for taps: past the middle of its fade. A
+  /// faded symbol is still placed and still returned by
+  /// queryRenderedFeatures, so taps go by this, not by the query.
+  bool _isFeatureShownAt(bool underSection, double? zoom,
+          {double campusSpan = _kTierFadeSpan}) =>
+      zoom == null ||
+      _featureShownAt(underSection, zoom, campusSpan: campusSpan) >= 0.5;
+
+  /// How much of something drawn from [edge] up shows at [zoom], 0..1.
+  double _shownFrom(double edge, double zoom,
+      {double span = _kTierFadeSpan}) {
+    if (!_fadeEnabled) return zoom >= edge ? 1.0 : 0.0;
+    return ((zoom - edge + span) / span).clamp(0.0, 1.0);
+  }
+
+  /// Whether something drawn from [edge] up counts as on screen at [zoom]:
+  /// past the middle of its fade. A faded symbol is still placed and still
+  /// returned by queryRenderedFeatures, so taps go by this, not by the query.
+  bool _isShownFrom(double edge, double? zoom) {
+    if (zoom == null) return true;
+    return zoom >= (_fadeEnabled ? edge - _kTierFadeSpan / 2 : edge);
+  }
+
+  /// [full] scaled by [h]; collapses the trivial ends so the common case
+  /// stays a plain value.
+  static Object? _scaled(double h, Object? full) =>
+      h <= 0.0 ? 0.0 : (h >= 1.0 ? full : ["*", h, full]);
+
+  /// One zoom curve across [edges], [valueAt] sampled at every stop.
   ///
-  /// `op` sits on the top stop only, like the section layer, so a host opacity
-  /// override sets the strength once the section is gone without making the
-  /// layer show through the patch. With the zoom fade off the section ramp is
-  /// flattened too, so there is nothing to fade against and the layer stays up.
-  Object? _hiddenUnderSectionOpacity(_OpacityResolver op) {
-    final window = _sectionHideWindow();
-    if (window == null) return op(1.0);
-    final (start, end) = window;
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      start, 0.0,
-      end, op(1.0),
-    ];
-  }
-
-  /// The zoom span over which the section patch fades out (and the layers
-  /// hidden under it fade in), or null when the zoom fade is off.
-  (double, double)? _sectionHideWindow() {
-    if (!_fadeEnabled) return null;
-    final z = _fadeOutZoom;
-    return z == null ? (17.0, 17.5) : (z + 1.5, z + 2.0);
-  }
-
-  /// Fade tying a layer to the boundary patch ("patch above"): 0 once the
-  /// patch is fully drawn (`fadeOutZoom - 0.5`), rising to [base] where the
-  /// patch has gone (`fadeOutZoom`) — the patch's own ramp, inverted. Below
-  /// the venue fit zoom the venue reads as the single patch, so the polygons
-  /// and markers it replaces fade out as it fades in, instead of showing
-  /// through or around it.
+  /// `zoom` may only appear in a single top-level interpolate/step (iOS
+  /// rejects it nested in a `case`), so per-feature choices go INSIDE each
+  /// stop's output instead. With the fade on, stops sit at both ends of every
+  /// edge's fade, so the linear interpolation between them is exact; with it
+  /// off, a step at each edge makes everything pop.
   ///
-  /// `op` wraps [base], the top of the ramp, so an override sets how strong
-  /// the layer is above the patch without bringing it back under it. Before
-  /// the fit zoom is known, or with the zoom fade off (the patch's ramp is
-  /// flattened too), the layer keeps [base] at every zoom.
-  Object? _underPatchOpacity(_OpacityResolver op, Object? base) {
-    final z = _fadeOutZoom;
-    if (!_fadeEnabled || z == null) return op(base);
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      z - 0.5, 0.0,
-      z, op(base),
-    ];
-  }
-
-  /// Whether the markers faded by [_hiddenUnderSectionOpacity] /
-  /// [_withSectionIdHidden] are (mostly) invisible at [zoom], so taps should
-  /// pass through them. An opacity-0 symbol is still placed and still returned
-  /// by queryRenderedFeatures, so the fade alone does not stop the tap.
-  /// Switches at the midpoint of the fade window.
-  bool _sectionIdMarkersHiddenAt(double? zoom) {
-    final window = _sectionHideWindow();
-    if (window == null || zoom == null) return false;
-    final (start, end) = window;
-    return zoom < (start + end) / 2;
-  }
-
-  /// Whether the section patches and their labels are on screen at [zoom], so
-  /// tapping one should select it. The upper edge is the same midpoint as
-  /// [_sectionIdMarkersHiddenAt]; below the venue fit zoom the boundary patch
-  /// is drawn over the sections, so they stop taking taps there too. With the
-  /// zoom fade off the section ramp is flat, so they are always tappable.
-  bool _sectionShownAt(double? zoom) {
-    final window = _sectionHideWindow();
-    if (window == null) return true;
-    if (zoom == null) return false;
-    final (start, end) = window;
-    if (zoom >= (start + end) / 2) return false;
-    final fit = _fadeOutZoom;
-    return fit == null || zoom >= fit - 0.25;
-  }
-
-  /// [base] — a constant or a linear zoom `interpolate` — with features
-  /// flagged `sectionId` additionally hidden under the section patch.
-  ///
-  /// For layers that mix sectioned and unsectioned markers (the text-only
-  /// layer), where the whole-layer [_hiddenUnderSectionOpacity] would hide
-  /// every marker. `zoom` may only appear in a top-level interpolate, so the
-  /// two curves cannot be combined with a `case` around two ramps; instead
-  /// both are sampled at the union of their stops and each stop's output picks
-  /// per feature. Unsectioned features get exactly [base], `op`-wrapped as
-  /// before; sectioned ones get it scaled by the section-hide curve, which
-  /// keeps an override from making them show through the patch.
-  Object? _withSectionIdHidden(_OpacityResolver op, Object base) {
-    final window = _sectionHideWindow();
-    if (window == null) return op(base);
-    final (start, end) = window;
-
-    final baseStops = <(double, double)>[];
-    if (base is List && base.isNotEmpty && base[0] == "interpolate") {
-      for (var i = 3; i + 1 < base.length; i += 2) {
-        baseStops.add(((base[i] as num).toDouble(), (base[i + 1] as num).toDouble()));
+  /// [extraStops] add stops for a fade shorter than [_kTierFadeSpan], so the
+  /// interpolation stays exact there too. Ignored with the fade off.
+  Object _zoomCurve(Iterable<double> edges, Object? Function(double zoom) valueAt,
+      {Iterable<double> extraStops = const []}) {
+    final sorted = edges.toSet().toList()..sort();
+    if (!_fadeEnabled) {
+      final expr = <dynamic>["step", ["zoom"], valueAt(sorted.first - 1.0)];
+      for (final e in sorted) {
+        expr..add(e)..add(valueAt(e));
       }
-    } else {
-      baseStops.add((0.0, (base as num).toDouble()));
+      return expr;
     }
-    double eval(List<(double, double)> stops, double z) {
-      if (z <= stops.first.$1) return stops.first.$2;
-      for (var i = 1; i < stops.length; i++) {
-        final (z1, v1) = stops[i];
-        if (z <= z1) {
-          final (z0, v0) = stops[i - 1];
-          return v0 + (v1 - v0) * (z - z0) / (z1 - z0);
-        }
-      }
-      return stops.last.$2;
-    }
-    final sectionStops = [(start, 0.0), (end, 1.0)];
-
-    final zooms = {
-      for (final s in baseStops) s.$1,
-      start,
-      end,
+    final stops = <double>{
+      for (final e in sorted) ...[e - _kTierFadeSpan, e],
+      ...extraStops,
     }.toList()
       ..sort();
     final expr = <dynamic>["interpolate", ["linear"], ["zoom"]];
     double? last;
-    for (final z in zooms) {
+    for (final z in stops) {
       if (last != null && z - last < 1e-6) continue;
       last = z;
-      final b = eval(baseStops, z);
-      final h = eval(sectionStops, z);
-      final Object? sectioned = h <= 0.0
-          ? 0.0
-          : h >= 1.0
-              ? op(b)
-              : ["*", h, op(b)];
-      expr
-        ..add(z)
-        ..add(["case", ["to-boolean", ["get", "sectionId"]], sectioned, op(b)]);
+      expr..add(z)..add(valueAt(z));
     }
     return expr;
+  }
+
+  /// Opacity for rooms and landmarks: [base] scaled by [_featureShownAt],
+  /// picked per feature from its `sectionId` flag.
+  ///
+  /// `op` wraps [base] — the uncovered value — so a host opacity override sets
+  /// how strong the layer is, without ever drawing it through a cover.
+  Object? _revealedOpacity(_OpacityResolver op, Object base,
+      {double campusSpan = _kTierFadeSpan}) {
+    final t = _zoomTiers;
+    final full = op(base);
+    return _zoomCurve(
+      [t.section, t.building, t.campus],
+      (z) {
+        final underSection = _scaled(
+            _featureShownAt(true, z, campusSpan: campusSpan), full);
+        final elsewhere = _scaled(
+            _featureShownAt(false, z, campusSpan: campusSpan), full);
+        return ["case", _kUnderSection, underSection, elsewhere];
+      },
+      extraStops: [t.campus - campusSpan],
+    );
+  }
+
+  /// [_revealedOpacity] for the marker layers: they go faster than the rooms
+  /// at the campus edge ([_kMarkerCampusFadeSpan]).
+  Object? _markerOpacity(_OpacityResolver op) =>
+      _revealedOpacity(op, 1.0, campusSpan: _kMarkerCampusFadeSpan);
+
+  /// [_revealedOpacity] for a whole layer revealed from [edge] — for layers
+  /// that cannot vary per feature (fill-extrusion opacity) or whose features
+  /// all share one tier.
+  Object? _revealedFromOpacity(_OpacityResolver op, Object base, double edge) {
+    final full = op(base);
+    return _zoomCurve([edge], (z) => _scaled(_shownFrom(edge, z), full));
+  }
+
+  /// Opacity for something drawn in ONE tier: [base] from [from] up to [to],
+  /// fading out at both ends — as the zoom rises to [to] (the tier above takes
+  /// over) and as it drops under [from] (the tier below takes over). For the
+  /// sections (building → section) and the building patches (campus →
+  /// building), with their labels. `op` sits on the drawn value only.
+  Object? _windowOpacity(
+      _OpacityResolver op, Object base, double from, double to) {
+    final full = op(base);
+    return _zoomCurve(
+        [from, to],
+        (z) => _scaled(_shownFrom(from, z) * (1.0 - _shownFrom(to, z)), full));
+  }
+
+  /// Opacity for the sections and their labels: the section tier only.
+  Object? _sectionOpacity(_OpacityResolver op, Object base) =>
+      _windowOpacity(op, base, _zoomTiers.building, _zoomTiers.section);
+
+  /// Opacity for the building patches and their labels: the building patch
+  /// tier only — the campus patch replaces them further out.
+  Object? _buildingPatchOpacity(_OpacityResolver op, Object base) =>
+      _windowOpacity(op, base, _zoomTiers.campus, _zoomTiers.building);
+
+  /// Opacity for the campus patch and its label: [base] below [edge] (the
+  /// lowest tier, so it has no lower end), fading out as the zoom reaches it.
+  /// `op` sits on the drawn value only.
+  Object? _coveredOpacity(_OpacityResolver op, Object base, double edge) {
+    final full = op(base);
+    return _zoomCurve([edge], (z) => _scaled(1.0 - _shownFrom(edge, z), full));
+  }
+
+  /// queryRenderedFeatures filter for the landmarks on screen at [zoom] (null:
+  /// all of them), or `none` when every landmark is covered.
+  ({bool none, List<Object>? filter}) _landmarkTapFilterAt(double? zoom) {
+    const span = _kMarkerCampusFadeSpan;
+    final elsewhere = _isFeatureShownAt(false, zoom, campusSpan: span);
+    final underSection = _isFeatureShownAt(true, zoom, campusSpan: span);
+    if (elsewhere && underSection) return (none: false, filter: null);
+    if (elsewhere) return (none: false, filter: <Object>["!", _kUnderSection]);
+    if (underSection) return (none: false, filter: _kUnderSection.cast<Object>());
+    return (none: true, filter: null);
+  }
+
+  /// Whether section polygons take taps at [zoom]: drawn, i.e. inside the
+  /// section tier ([buildingPatchZoom] up to [sectionZoom]).
+  bool _sectionsTappableAt(double? zoom) {
+    final t = _zoomTiers;
+    return !_isShownFrom(t.section, zoom) && _isShownFrom(t.building, zoom);
   }
 
   /// Animation played when a marker is tapped / selected. Defaults to
@@ -2479,6 +2572,8 @@ class MaplibreMapProvider extends BaseMapProvider {
               'subSection': marker.properties?['type'] == "Sub Section",
               'sectionId': hasSectionId,
               'boundary':marker.properties?["type"]=="Boundary",
+              // Campus, not building: picks its patch and its tier.
+              'campus': _isCampusFeature(marker.id),
               // A selected logo stays in the resting layer: the selected layer
               // draws at a flat, zoom-independent size, which would detach the
               // logo from the booth it is fitted to. The booth polygon still
@@ -2900,27 +2995,11 @@ class MaplibreMapProvider extends BaseMapProvider {
     }
   }
 
-  /// Whether markers and the venue boundary ramp their opacity across a zoom
-  /// window, or simply draw at full strength wherever they draw at all.
+  /// Whether the zoom tiers cross-fade across each edge, or switch at it.
   ///
-  /// The ramps themselves are computed per venue from its fit zoom
-  /// ([_refreshPatchAboveOpacity], [_refreshMarkerLayerMinZooms]); this only
-  /// decides whether those interpolate expressions are emitted or collapsed to a
-  /// flat value. Zoom RANGES are left alone — the venue label still stops
-  /// drawing above its maxzoom, it just pops instead of fading.
+  /// Only the curves change ([_zoomCurve]: interpolate vs step); the edges
+  /// themselves, and so what is drawn at which zoom, are the same either way.
   bool _fadeEnabled = true;
-
-  /// [ramp] while the zoom fade is on; a flat, fully-opaque value when it is
-  /// off.
-  ///
-  /// Takes a closure rather than a value so the ramp is not built when it is
-  /// about to be discarded, and applies `op` itself on the off branch so both
-  /// call-site shapes collapse to the same `op(1.0)`. Those shapes differ on
-  /// purpose: where `op` sits INSIDE a ramp an opacity override lowers the
-  /// ramp's peak, and where it wraps the whole expression an override replaces
-  /// the ramp outright.
-  Object? _fadeRamp(_OpacityResolver op, Object? Function() ramp) =>
-      _fadeEnabled ? ramp() : op(1.0);
 
   /// Turn the zoom fade ramp on markers and the venue boundary on or off.
   ///
@@ -2931,11 +3010,9 @@ class MaplibreMapProvider extends BaseMapProvider {
     if (controller is! MapLibreMapController) return;
     if (_fadeEnabled == enabled) return;
     _fadeEnabled = enabled;
-    // Rebuilds the boundary/section curves AND, at its tail, the marker ones —
-    // calling _refreshMarkerLayerMinZooms alone would leave the venue label and
-    // section polygons still fading. Cheap to re-run: it no-ops until the marker
-    // layers exist, and the venue's fit zoom is recomputed from cached polygons.
-    await _refreshPatchAboveOpacity(controller, screenSize: _screenSize);
+    // Every tier curve is built from _fadeEnabled, so re-applying the tiers
+    // swaps them all between ramps and steps at once.
+    await _applyZoomTiers(controller);
   }
 
   /// Draw the map in greyscale, or back in full colour.
@@ -3234,6 +3311,11 @@ class MaplibreMapProvider extends BaseMapProvider {
           'boundary': polygon.properties?['type'] == "Boundary",
           'section': polygon.properties?['type'] == "Section",
           'subsection': polygon.properties?['type'] == "Sub Section",
+          // Zoom-tier flags (see "Zoom tiers"): hidden under its section,
+          // and campus rather than building.
+          'sectionId': (polygon.properties?['sectionId']?.toString() ?? '')
+              .isNotEmpty,
+          'campus': _isCampusFeature(polygon.id),
           if (_config.immersive && baseHeight != null) 'base_height': baseHeight,
           if (_config.immersive && height != null) 'height': height,
           'hasPattern':pattern,
@@ -3255,53 +3337,39 @@ class MaplibreMapProvider extends BaseMapProvider {
       },
     );
 
-    // The venue's fade thresholds are derived from these very polygons, so they
+    // The venue's zoom tiers are derived from these very polygons, so they
     // have to be recomputed whenever the polygon set changes.
-    await _refreshPatchFadeIfStale(controller);
+    await _refreshZoomTiersIfStale(controller);
   }
 
-  /// Recomputes the patch/section fade zooms when the polygons they are derived
-  /// from have changed enough to move them.
+  /// Re-applies the zoom tiers when the polygons they are derived from have
+  /// moved them (or they were never applied).
   ///
-  /// [_refreshPatchAboveOpacity] used to run from exactly one place —
-  /// onStyleLoadedCallback — so the thresholds were computed ONCE, from
-  /// whatever `_polygons` happened to hold at style-load time. When the venue
-  /// data arrived after that (which is what happens as soon as anything on the
-  /// load path gets faster), `_calculateFitZoom` fell back to its empty-list
-  /// default of 13.0, every fade zoom was computed from that wrong value, and
-  /// nothing ever recomputed them — the venue then never became visible and the
-  /// map sat on the grey basemap forever, with no error.
-  ///
-  /// That is the "every speedup breaks rendering" race: removing the icon
-  /// fetches' incidental latency, or baking smaller icons, both reordered the
-  /// venue push past the style load and tripped it. Deriving the thresholds
-  /// from the data whenever the data lands removes the ordering dependency
-  /// instead of trying to preserve it.
-  Future<void> _refreshPatchFadeIfStale(
+  /// Runs on every polygon push, not only at style load: when the venue data
+  /// lands after the style (as soon as anything on the load path gets faster),
+  /// thresholds computed once at style load came from no polygons at all and
+  /// were never fixed — the venue then never became visible. Deriving them
+  /// whenever the data lands removes that ordering dependency.
+  Future<void> _refreshZoomTiersIfStale(
       MapLibreMapController controller) async {
     if (!_isPolygonLayersEnabled) return;
-    // The marker layers have to exist first. This runs off a polygon push,
-    // which lands between enablePolygonLayers() (sets _isPolygonLayersEnabled)
-    // and enableMarkerLayers() (sets _isClusteringEnabled) — so on the polygon
-    // flag alone it fires into a style that has no marker layers yet, and
-    // _refreshPatchAboveOpacity below then *creates* _patchAboveMarkerLayerId
-    // out of order. enableMarkerLayers hits "Layer patch-above-markers-layer
-    // already exists", and because its whole body is one try/catch that throw
-    // skips every remaining layer, _isClusteringEnabled, and the _symbols
-    // re-push — i.e. the venue renders with no markers at all.
-    // Nothing is lost by waiting: enableMarkerLayers calls back in when done.
+    // The label layers are re-added by _applyZoomTiers, so the marker layers
+    // must exist first; enableMarkerLayers calls back in when done. (Running
+    // it earlier once created patch-above-markers-layer ahead of
+    // enableMarkerLayers, whose own add then threw and skipped every marker.)
     if (!_isClusteringEnabled) return;
-    final boundaryPolygons = _polygons.where((p) =>
-        p.properties?['type']?.toString().toLowerCase() == 'boundary').toList();
-    final basis = boundaryPolygons.isNotEmpty ? boundaryPolygons : _polygons;
     // Nothing to derive from yet; the next push will call back in.
-    if (basis.isEmpty) return;
-    final fitZoom =
-        _calculateFitZoom(basis, screenSize: _screenSize) - 2.0;
-    // Unchanged (or first run) → only pay for the layer rebuild when it moves.
-    if (_fadeOutZoom != null && (_fadeOutZoom! - fitZoom).abs() < 0.01) return;
-    print('patch fade stale: recomputing (was $_fadeOutZoom, now $fitZoom)');
-    await _refreshPatchAboveOpacity(controller, screenSize: _screenSize);
+    if (_tierBasis.isEmpty) return;
+    final next = _deriveTiers(_calculateFitZoom(_tierBasis, screenSize: _screenSize));
+    final current = _tiers;
+    if (current != null &&
+        (current.section - next.section).abs() < 0.01 &&
+        (current.building - next.building).abs() < 0.01 &&
+        (current.campus - next.campus).abs() < 0.01) {
+      return;
+    }
+    print('zoom tiers stale: recomputing (was $current, now $next)');
+    await _applyZoomTiers(controller);
   }
 
   @override
@@ -3639,8 +3707,8 @@ class MaplibreMapProvider extends BaseMapProvider {
         // renderer hides it in 3D. A policy can hide it further, not force it on.
         visibility: _visibility(_furnitureFillLayerId,
             internalVisible: !_config.immersive),
-        // Hidden while the section patch is up — see _hiddenUnderSectionOpacity.
-        fillOpacity: _hiddenUnderSectionOpacity(op),
+        // Fine detail: hidden from the section tier down ("Zoom tiers").
+        fillOpacity: _revealedFromOpacity(op, 1.0, _zoomTiers.section),
       )),
       minzoom: _furnitureMinZoom,
       belowLayerId: await _furnitureBelowLayerId(controller),
@@ -3696,9 +3764,10 @@ class MaplibreMapProvider extends BaseMapProvider {
         // Every other extrusion layer in this file pins this explicitly;
         // leaving it unset here was the one inconsistency letting the
         // renderer fall back to an implicit default instead of a
-        // guaranteed-opaque layer. Fades out under the section patch — see
-        // _hiddenUnderSectionOpacity.
-        fillExtrusionOpacity: _hiddenUnderSectionOpacity(op),
+        // guaranteed-opaque layer. Hidden from the section tier down, like
+        // the flat footprint.
+        fillExtrusionOpacity:
+            _revealedFromOpacity(op, 1.0, _zoomTiers.section),
       )),
       minzoom: _furnitureMinZoom,
       belowLayerId: await _furnitureBelowLayerId(controller),
@@ -3716,7 +3785,8 @@ class MaplibreMapProvider extends BaseMapProvider {
               fillExtrusionColor: ['get', 'color'],
               fillExtrusionBase: ['get', 'base'],
               fillExtrusionHeight: ['get', 'height'],
-              fillExtrusionOpacity: _hiddenUnderSectionOpacity(op),
+              fillExtrusionOpacity:
+                  _revealedFromOpacity(op, 1.0, _zoomTiers.section),
             )),
         minzoom: _furnitureMinZoom,
         belowLayerId: await _furnitureBelowLayerId(controller),
@@ -5515,24 +5585,16 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// Web is unaffected (it has its own shrink factors).
   static final double _kNativeMarkerScale = kIsWeb ? 1.0 : 1.25;
 
-  /// Default zoom fade used when the layers are first created; replaced at
-  /// runtime by [_refreshMarkerLayerMinZooms] once the real fade zoom is known.
-  static const List<dynamic> _kDefaultMarkerOpacity = [
-    "interpolate", ["linear"], ["zoom"],
-    12.0, 0.0,
-    14.0, 1.0,
-  ];
-
   /// Full property set for the text-only marker layer.
   ///
   /// Shared by [enableMarkerLayers] and the **web** branch of
-  /// [_refreshMarkerLayerMinZooms]. `setLayerProperties` REPLACES rather than
+  /// [_applyZoomTiers]. `setLayerProperties` REPLACES rather than
   /// merges — it serialises with `toJson(skipNulls: false)`, so every unset
   /// field is sent as an explicit null and resets that property to its default.
   /// A partial set therefore drops `text-field`, `text-size` and the rest, and
   /// also overwrites `symbol-sort-key` with a base-less expression — and that
   /// per-layer base is what decides which layer wins a collision. See the
-  /// comment in [_refreshMarkerLayerMinZooms].
+  /// comment in [_applyZoomTiers].
   SymbolLayerProperties _normalTextLayerProps(dynamic textOpacity,
           {String visibility = "visible", dynamic sortKey}) =>
       SymbolLayerProperties(
@@ -5618,17 +5680,13 @@ class MaplibreMapProvider extends BaseMapProvider {
         fillOutlineColor: ["get", "strokeColor"],
       );
 
-  /// Full property set for the boundary / venue-name marker layer.
+  /// Full property set for the building / campus name label layers.
   ///
-  /// Shared by [enableMarkerLayers] and by [_refreshPatchAboveOpacity], which
-  /// removes and re-adds this layer rather than setting properties on it —
-  /// `maxzoom` is an addLayer argument and cannot be changed any other way.
-  ///
-  /// [allowOverlap] differs between those two callers and is passed explicitly
-  /// rather than defaulted: the creation call has always used `false` and the
-  /// refresh `true`. Since the refresh runs on every venue render, `true` is
-  /// what is actually on screen for all but the first moments. Preserved as-is
-  /// rather than unified, so extracting this builder changes no behaviour.
+  /// Used by [_addZoneLabelLayers], which removes and re-adds these layers
+  /// rather than setting properties on them — `maxzoom` is an addLayer
+  /// argument and cannot be changed any other way. [allowOverlap] is true for
+  /// the campus label (always drawn) and false for the building labels (they
+  /// lose to it).
   SymbolLayerProperties _patchAboveMarkerProps({
     required dynamic opacity,
     required bool allowOverlap,
@@ -5662,9 +5720,9 @@ class MaplibreMapProvider extends BaseMapProvider {
         textOpacity: opacity,
       );
 
-  /// Full property set for the section label layer. Shared by
-  /// [enableMarkerLayers] and [_refreshPatchAboveOpacity] for the same
-  /// remove-and-re-add reason as [_patchAboveMarkerProps].
+  /// Full property set for the section label layer. Used by
+  /// [_addZoneLabelLayers] for the same remove-and-re-add reason as
+  /// [_patchAboveMarkerProps].
   SymbolLayerProperties _sectionMarkerProps({
     required dynamic opacity,
     String visibility = "visible",
@@ -5698,7 +5756,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// [UnifiedMarkerCreator] rather than referenced as a plain icon.
   ///
   /// Used at creation on every platform, and by the **web** branch of
-  /// [_refreshMarkerLayerMinZooms]. `icon-image` here is not what was broken —
+  /// [_applyZoomTiers]. `icon-image` here is not what was broken —
   /// setLayerProperties merges, so it was never dropped. The load-bearing line
   /// is `symbolSortKey`'s 1500 base (ahead of the plain icon layers, so a
   /// zoo's animal photos do not routinely lose to incidental amenity icons),
@@ -5865,7 +5923,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   ///
   /// [textOpacity] is null at creation time (the layer ships without an
   /// explicit text-opacity) and carries the venue-fit fade once
-  /// [_refreshMarkerLayerMinZooms] knows it.
+  /// [_applyZoomTiers] knows it.
   SymbolLayerProperties _fixedMarkerLayerProps({
     required dynamic iconOpacity,
     dynamic textOpacity,
@@ -5951,8 +6009,8 @@ class MaplibreMapProvider extends BaseMapProvider {
           _layerProps(
               _normalTextMarkerLayerId,
               (op) => _normalTextLayerProps(
-                  // Text markers with a sectionId hide under their section.
-                  _withSectionIdHidden(op, _kDefaultMarkerOpacity),
+                  // Hidden under its section / patch ("Zoom tiers").
+                  _markerOpacity(op),
                   visibility: _visibility(_normalTextMarkerLayerId))),
           filter: [
             "all",
@@ -5980,8 +6038,8 @@ class MaplibreMapProvider extends BaseMapProvider {
             "$_normalIconMarkerLayerId-withSectionId",
             (op) => _normalIconLayerProps(
                 sortBase: 3000,
-                // Hidden while its section patch is drawn.
-                opacity: _hiddenUnderSectionOpacity(op),
+                // Hidden while its section is drawn.
+                opacity: _markerOpacity(op),
                 visibility:
                     _visibility("$_normalIconMarkerLayerId-withSectionId"))),
         filter: [
@@ -6023,7 +6081,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             "$_normalIconMarkerLayerId-withoutSectionId",
             (op) => _normalIconLayerProps(
                 sortBase: 2000,
-                opacity: op(_kDefaultMarkerOpacity),
+                opacity: _markerOpacity(op),
                 visibility: _visibility(
                     "$_normalIconMarkerLayerId-withoutSectionId"))),
         filter: [
@@ -6050,7 +6108,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _customRenderingMarkerLayerId,
         _layerProps(
             _customRenderingMarkerLayerId,
-            (op) => _customRenderingLayerProps(op(_kDefaultMarkerOpacity),
+            (op) => _customRenderingLayerProps(_markerOpacity(op),
                 visibility: _visibility(_customRenderingMarkerLayerId))),
         filter: [
           "all",
@@ -6077,7 +6135,8 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(
             _fixedMarkerLayerId,
             (op) => _fixedMarkerLayerProps(
-                  iconOpacity: op(_kDefaultMarkerOpacity),
+                  iconOpacity: _markerOpacity(op),
+                  textOpacity: _markerOpacity(op),
                   // Entry pins are hidden by the renderer in 3D; a policy can
                   // hide them further but cannot force them back on.
                   visibility: _visibility(_fixedMarkerLayerId,
@@ -6096,44 +6155,9 @@ class MaplibreMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
-      // Layer 5: Boundary / patch-above markers
-      await controller.addSymbolLayer(
-        _clusterSourceId,
-        _patchAboveMarkerLayerId,
-        _layerProps(
-            _patchAboveMarkerLayerId,
-            (op) => _patchAboveMarkerProps(
-                  opacity: op(const [
-                    "interpolate", ["linear"], ["zoom"],
-                    12, 1.0,
-                    14, 0.0,
-                  ]),
-                  allowOverlap: false,
-                  visibility: _visibility(_patchAboveMarkerLayerId),
-                )),
-        filter: ["to-boolean", ["get", "boundary"]],
-        enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-      );
-
-      // Layer 6: Section markers
-      await controller.addSymbolLayer(
-        _clusterSourceId,
-        _sectionMarkerLayerId,
-        _layerProps(
-            _sectionMarkerLayerId,
-            (op) => _sectionMarkerProps(
-                  opacity: op(const [
-                    "interpolate", ["linear"], ["zoom"],
-                    17, 1.0,
-                    18, 0.0,
-                  ]),
-                  visibility: _visibility(_sectionMarkerLayerId),
-                )),
-        filter: ["to-boolean", ["get", "section"]],
-        enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-      );
+      // Layers 5–6: section, building and campus labels are added last, by
+      // _addZoneLabelLayers below — their stacking decides who wins a
+      // collision, and they are re-added whenever the zoom tiers move.
 
       // Layer 7: SubSection markers
       await controller.addSymbolLayer(
@@ -6226,7 +6250,8 @@ class MaplibreMapProvider extends BaseMapProvider {
         // are drawn by Layer 8b below instead.
         filter: ["!", ["to-boolean", ["get", "faceUser"]]],
         enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _sectionMarkerLayerId),
+        // On top for now; the zone labels are added under it later.
+        belowLayerId: null,
       );
 
       // Layer 8b: Rotation markers that always FACE THE USER (viewport-aligned).
@@ -6262,7 +6287,8 @@ class MaplibreMapProvider extends BaseMapProvider {
         ),
         filter: ["to-boolean", ["get", "faceUser"]],
         enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _sectionMarkerLayerId),
+        // On top for now; the zone labels are added under it later.
+        belowLayerId: null,
       );
 
       // Layer 9: isPriority markers
@@ -6278,10 +6304,9 @@ class MaplibreMapProvider extends BaseMapProvider {
           iconSize: 1.5 * _kIconScale,
           iconAllowOverlap: true,
           textAllowOverlap: false,
-          // Fades under the boundary patch like the other venue markers;
-          // see _patchMarkerOpacity.
-          iconOpacity: op(_patchMarkerOpacity()),
-          textOpacity: op(_patchMarkerOpacity()),
+          // Hidden under a patch like the other venue markers.
+          iconOpacity: _markerOpacity(op),
+          textOpacity: _markerOpacity(op),
         )),
         filter: ["to-boolean", ["get", "isPriority"]],
         enableInteraction: true,
@@ -6317,9 +6342,9 @@ class MaplibreMapProvider extends BaseMapProvider {
           ],
           iconAllowOverlap: false,
           textAllowOverlap: false,
-          // Fades under the boundary patch; see _patchMarkerOpacity.
-          iconOpacity: op(_patchMarkerOpacity()),
-          textOpacity: op(_patchMarkerOpacity()),
+          // Hidden under a patch like the other venue markers.
+          iconOpacity: _markerOpacity(op),
+          textOpacity: _markerOpacity(op),
         )),
         filter: [
           "all",
@@ -6465,6 +6490,8 @@ class MaplibreMapProvider extends BaseMapProvider {
         belowLayerId: null,
       );
 
+      await _addZoneLabelLayers(controller);
+
       _isClusteringEnabled = true;
       await _applyLayerPolicy(controller);
 
@@ -6473,10 +6500,10 @@ class MaplibreMapProvider extends BaseMapProvider {
         setGeoJsonSource(controller, symbols, _clusterSourceId);
       }
 
-      // The marker layers are up now, so any fade recompute that was skipped
-      // by the guard in _refreshPatchFadeIfStale can safely run. No-ops when
-      // the polygons have not landed yet — that push calls back in itself.
-      await _refreshPatchFadeIfStale(controller);
+      // The marker layers are up now, so a tier recompute that was skipped by
+      // the guard in _refreshZoomTiersIfStale can safely run. No-ops when the
+      // polygons have not landed yet — that push calls back in itself.
+      await _refreshZoomTiersIfStale(controller);
     } catch (e, stack) {
       print('Error enabling marker layers: $e');
       print('Stack trace: $stack');
@@ -6491,25 +6518,18 @@ class MaplibreMapProvider extends BaseMapProvider {
       });
 
       /// 1️⃣ SECTION (top-most among the unselected polygon layers; only the
-      /// selected highlight and the boundary patch draw above it)
+      /// selected highlight and the patches above draw over it). Drawn from
+      /// [buildingPatchZoom] up to [sectionZoom] only.
       await controller.addFillLayer(
         _polygonSourceId,
         _sectionPolygonLayerId,
         _layerProps(
             _sectionPolygonLayerId,
             (op) => _sectionPolygonProps(
-                  // `op` sits on the ramp's PEAK stop, not around the whole
-                  // expression. Wrapping the expression let a host override
-                  // replace the ramp with a constant, so a dimmed venue drew
-                  // section fills at every zoom instead of only across their
-                  // fade window. Here the override sets how strong the peak is
-                  // and the 0.0 stops stay 0.0.
-                  [
-                    "interpolate", ["linear"], ["zoom"],
-                    16, 0.0,
-                    17, op(1.0),
-                    17.5, 0.0
-                  ],
+                  // `op` sits on the drawn value only, so a host override sets
+                  // how strong the sections are without drawing them at zooms
+                  // where they are hidden.
+                  _sectionOpacity(op, 1.0),
                   visibility: _visibility(_sectionPolygonLayerId),
                 )),
         filter: [
@@ -6530,7 +6550,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(_subSectionPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_subSectionPolygonLayerId),
           fillColor: ["get", "fillColor"],
-          fillOpacity: _underPatchOpacity(op, const ["get", "fillOpacity"]),
+          fillOpacity: _revealedOpacity(op, const ["get", "fillOpacity"]),
           fillOutlineColor: ["get", "strokeColor"],
         )),
         filter: [
@@ -6558,7 +6578,10 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(_selectedPlainPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_selectedPlainPolygonLayerId),
           fillColor: "#4CAF50",
-          fillOpacity: _underPatchOpacity(op, 0.6),
+          // Constant: it lies under both patches, which cover it where they
+          // are drawn, and over the sections, so a selected section or a
+          // selected room inside one still shows.
+          fillOpacity: op(0.6),
           fillOutlineColor: "#4CAF50",
         )),
         filter: [
@@ -6584,7 +6607,9 @@ class MaplibreMapProvider extends BaseMapProvider {
           // Zeroed in 2D by the renderer to suppress residual shading. That is
           // an internal off, so it wins over a host override — otherwise
           // dimming this group would resurrect extrusions in 2D.
-          fillExtrusionOpacity: _config.immersive ? _underPatchOpacity(op, 1.0) : 0.0,
+          fillExtrusionOpacity: _config.immersive
+              ? _revealedFromOpacity(op, 1.0, _zoomTiers.campus)
+              : 0.0,
         )),
         filter: [
           "all",
@@ -6606,7 +6631,9 @@ class MaplibreMapProvider extends BaseMapProvider {
                     fillExtrusionHeight: ["get", "height"],
                     fillExtrusionBase: ["get", "base_height"],
                     fillExtrusionOpacity:
-                        _config.immersive ? _underPatchOpacity(op, 1.0) : 0.0,
+                        _config.immersive
+              ? _revealedFromOpacity(op, 1.0, _zoomTiers.campus)
+              : 0.0,
                   )),
           filter: [
             "all",
@@ -6614,11 +6641,11 @@ class MaplibreMapProvider extends BaseMapProvider {
             ["to-boolean", ["get", "isSelected"]],
           ],
           enableInteraction: true,
-          // Re-added at runtime, when the boundary patch exists: directly
-          // below it, which keeps it above the section and the flat selected
-          // highlight, as at creation.
+          // Re-added at runtime, when the patches exist: directly below the
+          // lower (campus) one, which keeps it above the section and the flat
+          // selected highlight, as at creation.
           belowLayerId: await _webSafeBelowLayerId(
-              controller, _patchAbovePolygonLayerId),
+              controller, _patchAboveCampusPolygonLayerId),
         );
       };
 
@@ -6632,7 +6659,9 @@ class MaplibreMapProvider extends BaseMapProvider {
           fillExtrusionColor: ["get", "fillColor"],
           fillExtrusionHeight: ["get", "height"],
           fillExtrusionBase: ["get", "base_height"],
-          fillExtrusionOpacity: _config.immersive ? _underPatchOpacity(op, 1.0) : 0.0,
+          fillExtrusionOpacity: _config.immersive
+              ? _revealedFromOpacity(op, 1.0, _zoomTiers.campus)
+              : 0.0,
         )),
         filter: [
           "all",
@@ -6655,7 +6684,9 @@ class MaplibreMapProvider extends BaseMapProvider {
                     fillExtrusionHeight: ["get", "height"],
                     fillExtrusionBase: ["get", "base_height"],
                     fillExtrusionOpacity:
-                        _config.immersive ? _underPatchOpacity(op, 1.0) : 0.0,
+                        _config.immersive
+              ? _revealedFromOpacity(op, 1.0, _zoomTiers.campus)
+              : 0.0,
                   )),
           filter: [
             "all",
@@ -6674,7 +6705,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(_normalPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_normalPolygonLayerId),
           fillColor: ["get", "fillColor"],
-          fillOpacity: _underPatchOpacity(op, const ["get", "fillOpacity"]),
+          fillOpacity: _revealedOpacity(op, const ["get", "fillOpacity"]),
           fillOutlineColor: ["get", "strokeColor"],
         )),
         filter: [
@@ -6696,7 +6727,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(_patternPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_patternPolygonLayerId),
           fillColor: ["get", "fillColor"],
-          fillOpacity: _underPatchOpacity(op, const ["get", "fillOpacity"]),
+          fillOpacity: _revealedOpacity(op, const ["get", "fillOpacity"]),
           fillOutlineColor: ["get", "strokeColor"],
           fillPattern: ["get", "pattern"],
         )),
@@ -6732,26 +6763,41 @@ class MaplibreMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
       );
 
-      /// 8️⃣ PATCH ABOVE (zoom < 14 → top-most)
+      /// 8️⃣ PATCH ABOVE the campus — drawn below [campusPatchZoom]. Added
+      /// before the building patch, both directly under the polylines, so the
+      /// building patches draw on top of it while the two cross-fade.
       await controller.addFillLayer(
         _polygonSourceId,
-        _patchAbovePolygonLayerId,
-        _layerProps(_patchAbovePolygonLayerId, (op) => FillLayerProperties(
-          visibility: _visibility(_patchAbovePolygonLayerId),
-          fillColor: ["get", "fillColorSecondary"],
-          // Override on the peak stop only — see the section layer above.
-          fillOpacity: [
-            "interpolate",
-            ["linear"],
-            ["zoom"],
-            13, op(1.0),
-            14, 0.0
-          ],
-          fillOutlineColor: ["get", "strokeColor"],
-        )),
+        _patchAboveCampusPolygonLayerId,
+        _layerProps(
+            _patchAboveCampusPolygonLayerId,
+            (op) => _patchAbovePolygonProps(op, _patchAboveCampusPolygonLayerId,
+                _coveredOpacity(op, 1.0, _zoomTiers.campus))),
         filter: [
           "all",
           ["to-boolean", ["get", "boundary"]],
+          _kOnCampus,
+          ["!", ["has", "height"]],
+          ["!", ["to-boolean", ["get", "hasPattern"]]],
+        ],
+        enableInteraction: false,
+        belowLayerId: await _webSafeBelowLayerId(controller, _polylineLayerId),
+      );
+
+      /// 9️⃣ PATCH ABOVE each building — drawn from [campusPatchZoom] up to
+      /// [buildingPatchZoom], over the building's rooms (its landmarks, in the
+      /// symbol layers, still draw over it).
+      await controller.addFillLayer(
+        _polygonSourceId,
+        _patchAbovePolygonLayerId,
+        _layerProps(
+            _patchAbovePolygonLayerId,
+            (op) => _patchAbovePolygonProps(op, _patchAbovePolygonLayerId,
+                _buildingPatchOpacity(op, 1.0))),
+        filter: [
+          "all",
+          ["to-boolean", ["get", "boundary"]],
+          ["!", _kOnCampus],
           ["!", ["has", "height"]],
           ["!", ["to-boolean", ["get", "hasPattern"]]],
         ],
@@ -6771,166 +6817,66 @@ class MaplibreMapProvider extends BaseMapProvider {
     }
   }
 
-  Future<void> _refreshPatchAboveOpacity(
-      MapLibreMapController controller, {
-        Size? screenSize,
-      }) async {
-    // Steps 2-4 below remove/re-add the patch-above and section MARKER layers
-    // and then set properties on the rest of them, so none of it can run before
-    // [enableMarkerLayers] has created them.
-    //
-    // It could: enablePolygonLayers runs first in onStyleLoadedCallback and
-    // ends by pushing its source, which reaches here via _updatePolygonSource →
-    // _refreshPatchFadeIfStale. That path used to re-add
-    // patch-above-markers-layer while marker layers did not exist yet, and the
-    // damage was silent and total — removeLayer no-ops on a missing layer, so
-    // the re-add SUCCEEDED and left the layer sitting there. enableMarkerLayers
-    // then threw CannotAddLayerException("Layer patch-above-markers-layer
-    // already exists") partway through, aborting before `_isClusteringEnabled =
-    // true` and before it pushed `_symbols` to the source, so the map rendered
-    // with no markers at all and only a caught print to show for it.
-    //
-    // Nothing is lost by skipping: onStyleLoadedCallback calls this again after
-    // every enable*Layers has run, which is where the real fade thresholds get
-    // applied.
+  /// Derives the zoom tiers from the venue and pushes them to every layer that
+  /// depends on them; the venue counts as drawn from here on.
+  ///
+  /// Every tier-dependent layer reads [_zoomTiers] inside its registered
+  /// builder, so applying the tiers is just: recompute them, re-add the label
+  /// layers (whose zoom range is an addLayer argument), and force a re-push of
+  /// the rest.
+  Future<void> _applyZoomTiers(MapLibreMapController controller) async {
+    // The label layers are re-added below, which must not happen before
+    // [enableMarkerLayers] has created the marker layers: a label layer added
+    // ahead of it makes its own add throw "already exists" and skip every
+    // marker. enableMarkerLayers calls back in (via _refreshZoomTiersIfStale)
+    // once it is done, and onStyleLoadedCallback calls this after every
+    // enable*Layers has run.
     if (!_isClusteringEnabled) return;
 
-    final boundaryPolygons = _polygons.where((p) =>
-    p.properties?['type']?.toString().toLowerCase() == 'boundary'
-    ).toList();
+    if (_tierBasis.isNotEmpty) {
+      _tiers = _deriveTiers(
+          _calculateFitZoom(_tierBasis, screenSize: _screenSize));
+    }
+    print('zoom tiers: $_zoomTiers (campus $campusBuildingId)');
 
-    final fitZoom = _calculateFitZoom(
-      boundaryPolygons.isNotEmpty ? boundaryPolygons : _polygons,
-      screenSize: screenSize,
-    ) - 2.0;
+    await _addZoneLabelLayers(controller);
 
-    final fadeOutZoom = fitZoom;
-    final fadeInZoom  = fitZoom - 0.5;
-
-    _fadeOutZoom = fadeOutZoom;
-
-    // 1. Boundary polygon fade layer
-    // Full property set. This used to send only fillColor + fillOpacity, which
-    // — setLayerProperties replacing rather than merging — reset
-    // fill-outline-color to its default on every venue render.
-    await controller.setLayerProperties(
-      _patchAbovePolygonLayerId,
-      _layerProps(_patchAbovePolygonLayerId, (op) => FillLayerProperties(
-        visibility: _visibility(_patchAbovePolygonLayerId),
-        fillColor: ["get", "fillColorSecondary"],
-        fillOpacity: _fadeRamp(op, () => [
-          "interpolate", ["linear"], ["zoom"],
-          fadeInZoom, op(1.0),
-          fadeOutZoom, 0.0,
-        ]),
-        fillOutlineColor: ["get", "strokeColor"],
-      )),
-    );
-
-    // 2. Boundary marker fade layer — remove and re-add to update maxzoom
-    await controller.removeLayer(_patchAboveMarkerLayerId);
-    await controller.addSymbolLayer(
-      _clusterSourceId,
-      _patchAboveMarkerLayerId,
-      _layerProps(
-          _patchAboveMarkerLayerId,
-          (op) => _patchAboveMarkerProps(
-                opacity: _fadeRamp(op, () => op([
-                  "interpolate", ["linear"], ["zoom"],
-                  fadeInZoom, 1.0,
-                  fadeOutZoom, 0.0,
-                ])),
-                allowOverlap: true,
-                visibility: _visibility(_patchAboveMarkerLayerId),
-              )),
-      filter: ["to-boolean", ["get", "boundary"]],
-      enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-      maxzoom: fadeOutZoom,
-    );
-
-    print("fadeOutZoom $fadeOutZoom");
-
-    // Full property set — passing only fillOpacity here is what dropped
-    // fill-color and left the sections rendering black.
-    await controller.setLayerProperties(
-      _sectionPolygonLayerId,
-      _layerProps(
-          _sectionPolygonLayerId,
-          (op) => _sectionPolygonProps(
-                // Fades in as the boundary patch fades out (bottom two stops,
-                // see _underPatchOpacity) and out where the buildings take
-                // over (top two).
-                _fadeRamp(op, () => [
-                  "interpolate", ["linear"], ["zoom"],
-                  fadeOutZoom - 0.5, 0.0,
-                  fadeOutZoom, op(1.0),
-                  fadeOutZoom + 1.5, op(1.0),
-                  fadeOutZoom + 2.0, 0.0,
-                ]),
-                visibility: _visibility(_sectionPolygonLayerId),
-              )),
-    );
-    await controller.removeLayer(_sectionMarkerLayerId);
-    await controller.addSymbolLayer(
-      _clusterSourceId,
-      _sectionMarkerLayerId,
-      _layerProps(
-          _sectionMarkerLayerId,
-          (op) => _sectionMarkerProps(
-                opacity: _fadeRamp(op, () => op([
-                  "interpolate", ["linear"], ["zoom"],
-                  fadeOutZoom - 0.5, 0.0,
-                  fadeOutZoom, 1.0,
-                  fadeOutZoom + 1.5, 1.0,
-                  fadeOutZoom + 2.0, 0.0,
-                ])),
-                visibility: _visibility(_sectionMarkerLayerId),
-              )),
-      filter: ["to-boolean", ["get", "section"]],
-      enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-    );
-
-    await _refreshMarkerLayerMinZooms(controller, fadeOutZoom);
-
-    // The flat and extruded polygon layers fade against the boundary patch
-    // (_underPatchOpacity), whose zoom was just recomputed. Same chain and
-    // forced-rebuild reasoning as the furniture below.
+    // Fill-extrusion layers only change by being rebuilt, and the policy chain
+    // skips a rebuild when the host state is unchanged — drop the cached state
+    // to force it. Going through the chain keeps this from interleaving with a
+    // policy apply (see _policyApplyChain).
     _reAddedState
       ..remove(_extrudedPolygonLayerId)
-      ..remove(_selectedExtrudedPolygonLayerId);
+      ..remove(_selectedExtrudedPolygonLayerId)
+      ..remove(_furnitureLayerId);
     await _applyLayerPolicy(controller, force: true, only: [
+      _sectionPolygonLayerId,
+      _subSectionPolygonLayerId,
       _normalPolygonLayerId,
       _patternPolygonLayerId,
-      _subSectionPolygonLayerId,
       _selectedPlainPolygonLayerId,
       _extrudedPolygonLayerId,
       _selectedExtrudedPolygonLayerId,
+      _patchAboveCampusPolygonLayerId,
+      _patchAbovePolygonLayerId,
+      _normalTextMarkerLayerId,
+      "$_normalIconMarkerLayerId-withSectionId",
+      "$_normalIconMarkerLayerId-withoutSectionId",
+      _customRenderingMarkerLayerId,
+      _fixedMarkerLayerId,
+      _priorityMarkerLayerId,
+      _overlapOverrideMarkerLayerId,
+      if (_isFurnitureLayerEnabled) ...[
+        _furnitureFillLayerId,
+        _furnitureLayerId,
+      ],
     ]);
 
-    // Furniture fades against the section ramp just retuned above. The fill
-    // takes a property push; the extrusion only changes by being rebuilt, and
-    // the policy chain skips a rebuild when the host state is unchanged, so
-    // drop the cached state to force it. Going through the chain keeps this
-    // from interleaving with a policy apply (see _policyApplyChain).
-    if (_isFurnitureLayerEnabled) {
-      _reAddedState.remove(_furnitureLayerId);
-      await _applyLayerPolicy(controller,
-          only: [_furnitureFillLayerId, _furnitureLayerId], force: true);
-    }
-
-    // The two label layers above were torn down and re-added, so re-arm the
-    // policy on them — a re-added layer is born from the builder, but a host
-    // that hid them before this ran needs the state pushed again.
-    await _applyLayerPolicy(controller,
-        only: [_patchAboveMarkerLayerId, _sectionMarkerLayerId]);
-
-    // The venue is now genuinely on screen: polygons pushed, patch and section
-    // fade curves applied, marker layers retuned. This is the point hosts need
-    // in order to aim the camera at something — the style-loaded and
-    // map-created callbacks both fire many seconds earlier, at which point a
-    // camera move lands on tiles that have not drawn.
+    // The venue is now genuinely on screen: polygons pushed, tiers applied,
+    // marker layers retuned. This is the point hosts need in order to aim the
+    // camera at something — the style-loaded and map-created callbacks both
+    // fire many seconds earlier, at which point a camera move lands on tiles
+    // that have not drawn.
     // Release anything waiting on the venue being drawn (deferred marker work,
     // and the host's deep-link camera focus) before invoking the host callback,
     // so a throwing host handler cannot strand those waiters forever.
@@ -6944,139 +6890,123 @@ class MaplibreMapProvider extends BaseMapProvider {
     }
   }
 
-  /// The venue marker fade for fit zoom [fadeOutZoom]: 0 at
-  /// `fadeOutZoom - 0.5`, 1 at `fadeOutZoom`.
+  /// (Re-)adds the section, building and campus label layers.
   ///
-  /// Markers fade out over the same span the boundary patch fades in (see
-  /// [_underPatchOpacity]), so they are gone once the patch is fully drawn.
-  /// Was a full zoom level (→ -1), which left them drawn over the opaque patch
-  /// for half a level. Before the fit zoom is known this is the creation ramp.
+  /// Each is drawn only BELOW its tier edge, and that range is a `maxzoom` —
+  /// an addLayer argument — so a tier change re-adds them. Past its range a
+  /// label is not merely transparent but not placed at all, so it cannot knock
+  /// out a landmark it is not drawn over.
   ///
-  /// Collapsed rather than routed through [_fadeRamp]: every use is
-  /// `op(expression)` — the resolver always wraps the whole value — so it
-  /// yields a flat 1.0 with the fade off.
-  Object _markerVenueFade([double? fadeOutZoom]) {
-    if (!_fadeEnabled) return 1.0;
-    final z = fadeOutZoom ?? _fadeOutZoom;
-    if (z == null) return _kDefaultMarkerOpacity;
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      z - 0.5, 0.0,
-      z, 1.0,
+  /// Their stacking settles who wins a collision: MapLibre places symbol
+  /// layers top-down, and a label that would overlap one already placed is
+  /// dropped. Each is added directly under the user puck, so the last one
+  /// added ends on top: campus over building over section. That also puts them
+  /// above every landmark layer, whose covered markers — transparent but still
+  /// placed — would otherwise knock them out. The campus label allows overlap
+  /// too: it is always drawn.
+  Future<void> _addZoneLabelLayers(MapLibreMapController controller) async {
+    final ids = [
+      _sectionMarkerLayerId,
+      _patchAboveMarkerLayerId,
+      _patchAboveCampusMarkerLayerId,
     ];
-  }
+    for (final id in ids) {
+      try {
+        await controller.removeLayer(id);
+      } catch (_) {
+        // Not there yet (first creation, or a fresh style).
+      }
+    }
+    final t = _zoomTiers;
 
-  /// [_markerVenueFade] for layers that had NO zoom fade before it: null
-  /// (fully drawn, as before) until the fit zoom is known, rather than the
-  /// 12 → 14 creation ramp the other marker layers start on.
-  Object? _patchMarkerOpacity() =>
-      _fadeOutZoom == null ? null : _markerVenueFade();
-
-  /// Whether [zoom] is far enough under the venue fit zoom that the boundary
-  /// patch covers the venue and the venue markers have (mostly) faded out —
-  /// past the midpoint of [_markerVenueFade]. Faded symbols are still placed
-  /// and still returned by queryRenderedFeatures, so taps must skip them.
-  bool _underBoundaryPatchAt(double? zoom) {
-    final z = _fadeOutZoom;
-    if (!_fadeEnabled || z == null || zoom == null) return false;
-    return zoom < z - 0.25;
-  }
-
-  Future<void> _refreshMarkerLayerMinZooms(
-      MapLibreMapController controller,
-      double fadeOutZoom,
-      ) async {
-    // Markers fade out over the same span the boundary patch fades in
-    // (fadeOutZoom → fadeOutZoom - 0.5, see _underPatchOpacity), so they are
-    // gone once the patch is fully drawn. Was a full zoom level (→ -1), which
-    // left them drawn over the opaque patch for half a level.
-    final Object opacityExpression = _markerVenueFade(fadeOutZoom);
-
-    // ── BOTH PLATFORMS ──────────────────────────────────────────────────────
-    //
-    // Pushes each layer's FULL property set rather than the two opacity/sort
-    // keys. The load-bearing line is `symbol-sort-key`: a partial call that
-    // names it OVERWRITES it, and the bare `_kSortKeyExpression` discards the
-    // per-layer base set in [enableMarkerLayers] (text 0, fixed 1000, icon
-    // 2000/3000, customRendering 1500).
-    //
-    // That base is what orders the layers in MapLibre's single collision pass.
-    // Flatten every marker to ~0 and they all tie, so which layer keeps its
-    // marker in a collision stops being decided by the layer at all.
-    //
-    // Zoo fix (2026-09-11): customRendering used to re-sort to 4000, i.e. after
-    // every other layer including the plain amenity icons, so animal photo
-    // composites routinely lost collisions — even against unrelated icons
-    // nowhere near as important as the photo itself. customRendering now has
-    // its own base (1500), ahead of the icon layers, so it only loses to
-    // text/fixed wayfinding furniture.
-    //
-    // Was web-only; native ran the partial branch below, as ea627c6 does.
-    // Restoring the bases on native is a deliberate divergence from ea627c6.
-    await controller.setLayerProperties(
-      _normalTextMarkerLayerId,
+    await controller.addSymbolLayer(
+      _clusterSourceId,
+      _sectionMarkerLayerId,
       _layerProps(
-          _normalTextMarkerLayerId,
-          (op) => _normalTextLayerProps(
-              // Text markers with a sectionId hide under their section.
-              _withSectionIdHidden(op, opacityExpression),
-              visibility: _visibility(_normalTextMarkerLayerId))),
-    );
-
-    await controller.setLayerProperties(
-      "$_normalIconMarkerLayerId-withSectionId",
-      _layerProps(
-          "$_normalIconMarkerLayerId-withSectionId",
-          (op) => _normalIconLayerProps(
-              sortBase: 3000,
-              // Not the venue fade-in: these stay hidden until the section
-              // patch they belong to has faded out.
-              opacity: _hiddenUnderSectionOpacity(op),
-              visibility:
-                  _visibility("$_normalIconMarkerLayerId-withSectionId"))),
-    );
-
-    await controller.setLayerProperties(
-      "$_normalIconMarkerLayerId-withoutSectionId",
-      _layerProps(
-          "$_normalIconMarkerLayerId-withoutSectionId",
-          (op) => _normalIconLayerProps(
-              sortBase: 2000,
-              opacity: op(opacityExpression),
-              visibility: _visibility(
-                  "$_normalIconMarkerLayerId-withoutSectionId"))),
-    );
-
-    await controller.setLayerProperties(
-      _customRenderingMarkerLayerId,
-      _layerProps(
-          _customRenderingMarkerLayerId,
-          (op) => _customRenderingLayerProps(op(opacityExpression),
-              visibility: _visibility(_customRenderingMarkerLayerId))),
-    );
-
-    // Their builders read the fit zoom themselves (_patchMarkerOpacity), so
-    // re-running them through the policy chain picks up the new fade.
-    await _applyLayerPolicy(controller,
-        force: true,
-        only: [_priorityMarkerLayerId, _overlapOverrideMarkerLayerId]);
-
-    // Icon and label share the venue fade. Both are wrapped, so a host
-    // override collapses them to the same value.
-    await controller.setLayerProperties(
-      _fixedMarkerLayerId,
-      _layerProps(
-          _fixedMarkerLayerId,
-          (op) => _fixedMarkerLayerProps(
-                // Was the creation ramp (12 → 14), independent of the venue;
-                // it now fades under the boundary patch like its label.
-                iconOpacity: op(opacityExpression),
-                textOpacity: op(opacityExpression),
-                visibility: _visibility(_fixedMarkerLayerId,
-                    internalVisible: !_config.immersive),
+          _sectionMarkerLayerId,
+          (op) => _sectionMarkerProps(
+                opacity: _sectionOpacity(op, 1.0),
+                visibility: _visibility(_sectionMarkerLayerId),
               )),
+      filter: ["to-boolean", ["get", "section"]],
+      enableInteraction: true,
+      belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+      // Its own range, so it is not placed where it is invisible: from the
+      // start of its fade-out under the building patches, up to [sectionZoom].
+      minzoom: _fadeEnabled ? t.building - _kTierFadeSpan : t.building,
+      maxzoom: t.section,
     );
+
+    await controller.addSymbolLayer(
+      _clusterSourceId,
+      _patchAboveMarkerLayerId,
+      _layerProps(
+          _patchAboveMarkerLayerId,
+          (op) => _patchAboveMarkerProps(
+                opacity: _buildingPatchOpacity(op, 1.0),
+                // Loses to the campus label (placed before it) while the two
+                // cross-fade.
+                allowOverlap: false,
+                visibility: _visibility(_patchAboveMarkerLayerId),
+              )),
+      filter: [
+        "all",
+        ["to-boolean", ["get", "boundary"]],
+        ["!", _kOnCampus],
+      ],
+      enableInteraction: true,
+      belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+      // Its tier only, so it is not placed where it is invisible.
+      minzoom: _fadeEnabled ? t.campus - _kTierFadeSpan : t.campus,
+      maxzoom: t.building,
+    );
+
+    await controller.addSymbolLayer(
+      _clusterSourceId,
+      _patchAboveCampusMarkerLayerId,
+      _layerProps(
+          _patchAboveCampusMarkerLayerId,
+          (op) => _patchAboveMarkerProps(
+                opacity: _coveredOpacity(op, 1.0, _zoomTiers.campus),
+                allowOverlap: true,
+                visibility: _visibility(_patchAboveCampusMarkerLayerId),
+              )),
+      filter: [
+        "all",
+        ["to-boolean", ["get", "boundary"]],
+        _kOnCampus,
+      ],
+      enableInteraction: true,
+      belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+      maxzoom: t.campus,
+    );
+
+    // A re-added layer is born from its builder, but a host that hid it
+    // before needs the state pushed again.
+    await _applyLayerPolicy(controller, only: ids);
   }
+
+  /// Whether [addMapFade] has washed the patches out to plain white.
+  bool _mapFaded = false;
+
+  /// Full property set for a patch drawn above a building or the campus:
+  /// [opacity] (its tier curve) — or, while the map fade is on, a flat white
+  /// wash at every zoom.
+  FillLayerProperties _patchAbovePolygonProps(
+          _OpacityResolver op, String layerId, Object? opacity) =>
+      _mapFaded
+          ? FillLayerProperties(
+              visibility: _visibility(layerId),
+              fillOpacity: op(0.5),
+              fillColor: "#FFFFFF",
+              fillOutlineColor: ["get", "strokeColor"],
+            )
+          : FillLayerProperties(
+              visibility: _visibility(layerId),
+              fillColor: ["get", "fillColorSecondary"],
+              fillOpacity: opacity,
+              fillOutlineColor: ["get", "strokeColor"],
+            );
 
   double _calculateFitZoom(List<GeoJsonPolygon> polygons, {Size? screenSize}) {
     if (polygons.isEmpty) return 13.0;
@@ -7998,21 +7928,23 @@ class MaplibreMapProvider extends BaseMapProvider {
     );
   }
 
+  /// Washes the venue out under a flat white patch, at every zoom. The patch
+  /// builders read [_mapFaded], so the policy chain re-pushes them as they
+  /// are registered.
   Future<void> addMapFade(controller) async {
-    await controller.setLayerProperties(
+    if (controller is! MapLibreMapController) return;
+    _mapFaded = true;
+    await _applyLayerPolicy(controller, force: true, only: [
+      _patchAboveCampusPolygonLayerId,
       _patchAbovePolygonLayerId,
-      _layerProps(_patchAbovePolygonLayerId, (op) => FillLayerProperties(
-        visibility: _visibility(_patchAbovePolygonLayerId),
-        fillOpacity: op(0.5),
-        fillColor: "#FFFFFF",
-        fillOutlineColor: ["get", "strokeColor"],
-      )),
-    );
+    ]);
   }
 
   Future<void> removeMapFade(controller) async {
     print("removeMapFade");
-    await _refreshPatchAboveOpacity(controller, screenSize: _screenSize);
+    if (controller is! MapLibreMapController) return;
+    _mapFaded = false;
+    await _applyZoomTiers(controller);
   }
 
   // ---------------------------------------------------------------------------

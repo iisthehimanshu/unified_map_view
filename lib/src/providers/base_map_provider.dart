@@ -12,6 +12,12 @@ import '../models/marker_type_info.dart';
 /// Abstract base class for all map providers
 /// Implement this class to add a new map provider
 abstract class BaseMapProvider {
+  /// Building id of the venue's campus — the "building" that carries the base
+  /// map. Its `Boundary` polygon and label are the campus patch; every other
+  /// building's are a building patch. Set by [UnifiedMapController] before the
+  /// venue is drawn. Providers that do not tell the two apart ignore it.
+  String? campusBuildingId;
+
   /// Build the map widget
   Widget buildMap({
     required MapConfig config,

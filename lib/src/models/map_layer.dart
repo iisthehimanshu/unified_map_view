@@ -195,6 +195,8 @@ abstract final class MapStyleLayers {
   static const String sectionMarkers = 'section-markers-layer';
   static const String subSectionMarkers = 'subSection-markers-layer';
   static const String patchAboveMarkers = 'patch-above-markers-layer';
+  static const String patchAboveCampusMarkers =
+      'patch-above-campus-markers-layer';
 
   static const String normalPolygons = 'normal-polygons-layer';
   static const String patternPolygons = 'pattern-polygons-layer';
@@ -203,6 +205,8 @@ abstract final class MapStyleLayers {
   static const String subSectionPolygon = 'subSection-polygon-layer';
   static const String patchBelowPolygon = 'patch-below-polygon-layer';
   static const String patchAbovePolygon = 'patch-above-polygon-layer';
+  static const String patchAboveCampusPolygon =
+      'patch-above-campus-polygon-layer';
 
   static const String pathSolidPolyline = 'path-solid-polyline-layer';
   static const String pathSolidOutlinePolyline =
@@ -239,6 +243,7 @@ abstract final class MapStyleLayers {
     sectionMarkers,
     subSectionMarkers,
     patchAboveMarkers,
+    patchAboveCampusMarkers,
     normalPolygons,
     patternPolygons,
     extrudedPolygon,
@@ -246,6 +251,7 @@ abstract final class MapStyleLayers {
     subSectionPolygon,
     patchBelowPolygon,
     patchAbovePolygon,
+    patchAboveCampusPolygon,
     pathSolidPolyline,
     pathSolidOutlinePolyline,
     pathDashedPolyline,
