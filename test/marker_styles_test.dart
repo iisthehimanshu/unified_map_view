@@ -133,6 +133,18 @@ void main() {
       MarkerStyles.reset();
       expect(_marker('Cafeteria').assetPath, LandmarkAssetType.cafeteria.assetPath);
     });
+
+    test('a marker\'s collision dot takes the style\'s colour', () {
+      // Badge colour first.
+      expect(_marker('Cafeteria').dotColor, '#F97316');
+      expect(_marker('Lift').dotColor, '#0D9488');
+      // No badge: the icon's colour (b1 default is a plain circle, black star).
+      expect(_marker('Lift', building: 'b1').dotColor, '#18181B');
+      // No style: none, and the map draws its neutral dot.
+      expect(_marker('Room').dotColor, isNull);
+      MarkerStyles.reset();
+      expect(_marker('Cafeteria').dotColor, isNull);
+    });
   });
 
 

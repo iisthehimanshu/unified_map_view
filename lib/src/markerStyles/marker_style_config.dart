@@ -268,6 +268,17 @@ class MarkerStyle {
     );
   }
 
+  /// The colour a marker of this style shrinks to when the map draws it as a
+  /// dot (it lost its collision): its badge colour, else its icon colour, as
+  /// `#RRGGBB`. Null when the style has neither, and the map uses its neutral
+  /// dot colour.
+  String? get dotHex {
+    final c = color ?? iconColor;
+    if (c == null) return null;
+    final rgb = c.toARGB32() & 0xFFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
+
   /// Identifies the baked image: equal keys draw identical pixels.
   String keyFor(String version) => [
         'ms',

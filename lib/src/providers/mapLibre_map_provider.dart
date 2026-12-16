@@ -114,6 +114,73 @@ class MaplibreMapProvider extends BaseMapProvider {
       'patch-above-campus-markers-layer';
   final String _subSectionMarkerLayerId = 'subSection-markers-layer';
   final String _overlapOverrideMarkerLayerId = 'overlap-override-markers-layer';
+  /// Plain landmark markers that lost their collision, drawn as dots (see
+  /// Layer 2c in [enableMarkerLayers]).
+  final String _markerDotLayerId = 'marker-dots-layer';
+
+  /// Dot colour for a landmark with no marker style of its own.
+  static const String _kNeutralDotColor = '#9CA3AF';
+
+  /// Font of a landmark marker's label: a touch heavier than the map's
+  /// regular text. The glyph server serves this stack on its own.
+  static const List<String> _kMarkerLabelFont = ['Open Sans Semibold'];
+
+  /// Text colour of a landmark marker's label: its marker style's colour,
+  /// black otherwise (see [_markerLabelColor]).
+  static const List<dynamic> _kMarkerLabelColor = [
+    "coalesce",
+    ["get", "labelColor"],
+    "#000000",
+  ];
+
+  /// The label colour for [marker]: its marker style's colour, unless that is
+  /// too light to read on the label's light halo (a style with a white icon
+  /// and no badge), when the label stays black.
+  static String? _markerLabelColor(GeoJsonMarker marker) {
+    final hex = marker.dotColor;
+    if (hex == null) return null;
+    final rgb = int.parse(hex.substring(1), radix: 16);
+    final r = (rgb >> 16) & 0xFF, g = (rgb >> 8) & 0xFF, b = rgb & 0xFF;
+    final luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return luminance > 0.8 ? null : hex;
+  }
+
+  /// Fill of a selected polygon whose landmark has no marker style.
+  static const String _kSelectedPolygonColor = '#4CAF50';
+
+  /// Fill colour expression for the selected polygon layers: the colour
+  /// [_updatePolygonSource] put on the feature, else [_kSelectedPolygonColor].
+  static const List<dynamic> _kSelectedPolygonFill = [
+    "coalesce",
+    ["get", "selectedColor"],
+    _kSelectedPolygonColor,
+  ];
+
+  /// [hex] (`#RRGGBB`) mixed [amount] of the way to white.
+  static String _lighten(String hex, double amount) {
+    final rgb = int.parse(hex.substring(1), radix: 16);
+    int mix(int c) => (c + (255 - c) * amount).round();
+    final r = mix((rgb >> 16) & 0xFF), g = mix((rgb >> 8) & 0xFF), b = mix(rgb & 0xFF);
+    return '#${((r << 16) | (g << 8) | b).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+  }
+
+  /// The highlight for the selected polygons [selectPolygonIds]: a lighter
+  /// shade of the selected landmark's marker style colour, or null (green)
+  /// when it has none or the selection is not the selected location's.
+  String? _selectedPolygonColor(Set<String>? selectPolygonIds) {
+    final polygon = selectedLocation?.polygon;
+    final marker = selectedLocation?.marker;
+    final color = marker is GeoJsonMarker ? marker.dotColor : null;
+    if (polygon is! GeoJsonPolygon || color == null) return null;
+    if (selectPolygonIds == null || !selectPolygonIds.contains(polygon.id)) {
+      return null;
+    }
+    return _lighten(color, 0.55);
+  }
+
+  /// Map image id of a marker's dot, one per colour.
+  static String _markerDotImageId(String? color) =>
+      'marker-dot-${(color ?? _kNeutralDotColor).replaceAll('#', '')}';
 
   /// Map image id + asset of the default placeholder a marker draws while its
   /// own image is still loading (see [_animalDisplayIconId]).
@@ -300,6 +367,7 @@ class MaplibreMapProvider extends BaseMapProvider {
     _normalTextMarkerLayerId: MapLayer.landmarkMarkers,
     '$_normalIconMarkerLayerId-withSectionId': MapLayer.landmarkMarkers,
     '$_normalIconMarkerLayerId-withoutSectionId': MapLayer.landmarkMarkers,
+    _markerDotLayerId: MapLayer.landmarkMarkers,
     _customRenderingMarkerLayerId: MapLayer.landmarkMarkers,
     _overlapOverrideMarkerLayerId: MapLayer.landmarkMarkers,
     _fixedMarkerLayerId: MapLayer.entryMarkers,
@@ -776,6 +844,8 @@ class MaplibreMapProvider extends BaseMapProvider {
                     _normalTextMarkerLayerId,
                     "$_normalIconMarkerLayerId-withSectionId",
                     "$_normalIconMarkerLayerId-withoutSectionId",
+                    // A marker shown as its dot is tapped through the dot.
+                    _markerDotLayerId,
                     _fixedMarkerLayerId,
                     _customRenderingMarkerLayerId,
                     _priorityMarkerLayerId,
@@ -1914,6 +1984,8 @@ class MaplibreMapProvider extends BaseMapProvider {
                 'iconScaleFactor': scale,
                 'iconShake': shakeDeg,
                 'labelScale': labelScale,
+                if (_markerLabelColor(marker) != null)
+                  'labelColor': _markerLabelColor(marker),
                 // Custom-rendering markers bake their label into the icon, so
                 // the animated layer must not draw ["get","title"] on top of
                 // it — same duplicate-label glitch as the selected layer.
@@ -2574,6 +2646,11 @@ class MaplibreMapProvider extends BaseMapProvider {
               'boundary':marker.properties?["type"]=="Boundary",
               // Campus, not building: picks its patch and its tier.
               'campus': _isCampusFeature(marker.id),
+              // The dot the marker falls back to when it loses its collision,
+              // registered by _ensureMarkerDotImages.
+              'dotIcon': _markerDotImageId(marker.dotColor),
+              if (_markerLabelColor(marker) != null)
+                'labelColor': _markerLabelColor(marker),
               // A selected logo stays in the resting layer: the selected layer
               // draws at a flat, zoom-independent size, which would detach the
               // logo from the booth it is fitted to. The booth polygon still
@@ -2624,6 +2701,9 @@ class MaplibreMapProvider extends BaseMapProvider {
         }).toList();
       }
 
+      if (sourceID == _clusterSourceId) {
+        await _ensureMarkerDotImages(controller, visible);
+      }
       final features = buildFeatures(visible);
 
 
@@ -2724,6 +2804,9 @@ class MaplibreMapProvider extends BaseMapProvider {
                         .where(_passesMarkerTypeFilter)
                         .toList(growable: false)
                     : snapshot;
+                if (sourceID == _clusterSourceId) {
+                  await _ensureMarkerDotImages(controller, refreshed);
+                }
                 await controller.setGeoJsonSource(sourceID, {
                   "type": "FeatureCollection",
                   "features": buildFeatures(refreshed),
@@ -3226,6 +3309,7 @@ class MaplibreMapProvider extends BaseMapProvider {
       return;
     }
 
+    final selectedColor = _selectedPolygonColor(selectPolygonIds);
     final features = _polygons.where((polygon) {
       // In 2D, hide beams that are associated with other polygons.
       // set3DViewEnabled re-runs this on every toggle, so they come back in 3D.
@@ -3308,6 +3392,10 @@ class MaplibreMapProvider extends BaseMapProvider {
           '#${RenderingUtilities.colorToMapplsHex(_shade(fillColorSecondary))}',
           'fillOpacity': fillColor.a,
           'isSelected': selectPolygonIds?.contains(polygon.id) ?? false,
+          // Highlight colour when selected (see _selectedPolygonColor).
+          if (selectedColor != null &&
+              (selectPolygonIds?.contains(polygon.id) ?? false))
+            'selectedColor': selectedColor,
           'boundary': polygon.properties?['type'] == "Boundary",
           'section': polygon.properties?['type'] == "Section",
           'subsection': polygon.properties?['type'] == "Sub Section",
@@ -5171,6 +5259,74 @@ class MaplibreMapProvider extends BaseMapProvider {
     }
   }
 
+  /// Width of a marker's dot, in logical pixels.
+  static const double _kMarkerDotSize = 8;
+
+  /// Collision box size relative to the default one, for markers and dots.
+  static const double _kCollisionScale = 2.0;
+
+  /// Transparent margin around a dot in its image, so its collision box (the
+  /// image) is [_kCollisionScale] times the dot.
+  static const double _kMarkerDotMargin =
+      _kMarkerDotSize * (_kCollisionScale - 1) / 2;
+
+  /// Device pixels per logical pixel for map images: native styles register
+  /// them at the screen scale, MapLibre GL JS at 1.
+  static double get _mapImagePixelRatio {
+    if (kIsWeb) return 1.0;
+    final views = ui.PlatformDispatcher.instance.views;
+    return views.isEmpty ? 1.0 : views.first.devicePixelRatio;
+  }
+
+  /// Registers the dot image of every colour [markers] need. Must run before
+  /// they are pushed: a symbol whose image is missing is not drawn at all. A
+  /// style reload wipes them, and [_registeredDotImageIds] with them, so the
+  /// next push re-registers.
+  Future<void> _ensureMarkerDotImages(
+      MapLibreMapController controller, Iterable<GeoJsonMarker> markers) async {
+    final colors = {for (final m in markers) m.dotColor ?? _kNeutralDotColor};
+    for (final color in colors) {
+      final id = _markerDotImageId(color);
+      if (_registeredDotImageIds.contains(id)) continue;
+      try {
+        await _addImageSafe(controller, _dbgReg(id), await _bakeMarkerDot(color));
+        _registeredDotImageIds.add(id);
+      } catch (e) {
+        print("_ensureMarkerDotImages $color $e");
+      }
+    }
+  }
+
+  /// A dot of [color] (`#RRGGBB`) with a thin white ring, as PNG, centred in
+  /// a transparent square [_kMarkerDotMargin] wider on each side.
+  static Future<Uint8List> _bakeMarkerDot(String color) async {
+    final r = _mapImagePixelRatio;
+    final side = ((_kMarkerDotSize + 2 * _kMarkerDotMargin) * r).ceil();
+    final radius = _kMarkerDotSize / 2 * r;
+    final ring = 1.25 * r;
+    final fill = Color(0xFF000000 | int.parse(color.substring(1), radix: 16));
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final center = Offset(side / 2, side / 2);
+    canvas.drawCircle(center, radius, Paint()..color = const Color(0xFFFFFFFF));
+    canvas.drawCircle(center, radius - ring, Paint()..color = fill);
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(side, side);
+    picture.dispose();
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    return data!.buffer.asUint8List();
+  }
+
+  /// Padding around a plain marker's icon in collision, in logical pixels:
+  /// what makes its collision box [_kCollisionScale] times the default one
+  /// (the 80px artwork at the layer's icon size, plus MapLibre's default 2px
+  /// padding).
+  static double get _kMarkerCollisionPadding {
+    final side = 80 / _mapImagePixelRatio * 0.8 * _kIconScale;
+    return (_kCollisionScale * (side + 4) - side) / 2;
+  }
+
   /// Registers the path direction arrow images.
   Future<void> _loadPathArrowImage(MapLibreMapController controller) async {
     try {
@@ -5627,8 +5783,9 @@ class MaplibreMapProvider extends BaseMapProvider {
         iconSize: 0.8 * _kIconScale,
         iconAnchor: ["get", "iconAnchor"],
         textField: ["get", "title"],
+        textFont: _kMarkerLabelFont,
         textSize: 14,
-        textColor: "#000000",
+        textColor: _kMarkerLabelColor,
         textHaloColor: "#f8f9fa",
         textHaloWidth: 1.5,
         textAnchor: "top",
@@ -5659,6 +5816,8 @@ class MaplibreMapProvider extends BaseMapProvider {
         // half-renders.
         iconOptional: false,
         textOptional: true,
+        // Collision box _kCollisionScale times the default.
+        iconPadding: _kMarkerCollisionPadding,
         iconOpacity: opacity,
         textOpacity: opacity,
       );
@@ -6102,6 +6261,55 @@ class MaplibreMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalTextMarkerLayerId),
       );
 
+      // Layer 2c: the markers of layers 2 and 2b again, as dots. MapLibre
+      // places symbol layers from the top of the stack down, so this layer,
+      // under both, is placed after them. That gives each plain marker a
+      // fallback, in order:
+      //   1. icon and label (layers 2 / 2b);
+      //   2. icon alone — the label is optional and dropped first;
+      //   3. a dot, here, when the icon itself collides;
+      //   4. nothing, when the dot collides too (with another dot, or with a
+      //      marker already placed).
+      // A marker that was placed always hides its own dot: the dot sits on
+      // the marker's point, inside the marker's collision box.
+      await controller.addSymbolLayer(
+        _clusterSourceId,
+        _markerDotLayerId,
+        _layerProps(
+            _markerDotLayerId,
+            (op) => SymbolLayerProperties(
+                  visibility: _visibility(_markerDotLayerId),
+                  // Same ordering as the markers: a higher-priority dot wins.
+                  symbolSortKey: ["+", 2000, _kSortKeyExpression],
+                  iconImage: ["get", "dotIcon"],
+                  // The image is drawn at the screen scale already.
+                  iconSize: 1.0,
+                  iconAnchor: "center",
+                  iconAllowOverlap: false,
+                  // The image's margin already makes its box _kCollisionScale
+                  // times the dot; this scales the default 2px padding too.
+                  iconPadding: 2.0 * _kCollisionScale,
+                  // Hidden under its section / patch, like the marker.
+                  iconOpacity: _markerOpacity(op),
+                )),
+        filter: [
+          "all",
+          ["!", ["to-boolean", ["get", "overlapOverride"]]],
+          ["!", ["to-boolean", ["get", "isPriority"]]],
+          ["!", ["to-boolean", ["get", "section"]]],
+          ["!", ["to-boolean", ["get", "subSection"]]],
+          ["!", ["to-boolean", ["get", "boundary"]]],
+          ["!", ["to-boolean", ["get", "bearing"]]],
+          // The selected marker is drawn in full by the selected layer.
+          ["!", ["to-boolean", ["get", "isSelected"]]],
+          ["!", ["to-boolean", ["get", "customRendering"]]],
+          ["to-boolean", ["get", "icon"]],
+        ],
+        enableInteraction: true,
+        belowLayerId: await _webSafeBelowLayerId(
+            controller, "$_normalIconMarkerLayerId-withSectionId"),
+      );
+
       // Layer 3: Custom rendering markers
       await controller.addSymbolLayer(
         _clusterSourceId,
@@ -6327,8 +6535,9 @@ class MaplibreMapProvider extends BaseMapProvider {
           iconSize: 0.8 * _kIconScale, // overlap-override markers
           iconAnchor: ["get", "iconAnchor"],
           textField: ["get", "title"],
+          textFont: _kMarkerLabelFont,
           textSize: 14,
-          textColor: "#000000",
+          textColor: _kMarkerLabelColor,
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           textAnchor: "top",
@@ -6420,7 +6629,16 @@ class MaplibreMapProvider extends BaseMapProvider {
             ["get", "title"],
           ],
           textSize: ["*", 14, 1.3], // keep this number equal to peakLabelScale above
-          textColor: "#000000",
+          // A marker keeps its label's font and colour when selected; a
+          // selected room / polygon label (no icon) keeps the map's regular
+          // text.
+          textFont: [
+            "case",
+            ["to-boolean", ["get", "icon"]],
+            ["literal", _kMarkerLabelFont],
+            ["literal", ["Open Sans Regular", "Arial Unicode MS Regular"]],
+          ],
+          textColor: _kMarkerLabelColor,
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           // With an icon the label sits below it; a text-only marker keeps the
@@ -6475,8 +6693,9 @@ class MaplibreMapProvider extends BaseMapProvider {
           iconRotationAlignment: "viewport",
           iconAnchor: "center",
           textField: ["get", "title"],
+          textFont: _kMarkerLabelFont,
           textSize: ["*", 14, ["get", "labelScale"]],
-          textColor: "#000000",
+          textColor: _kMarkerLabelColor,
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           textAnchor: "top",
@@ -6577,12 +6796,13 @@ class MaplibreMapProvider extends BaseMapProvider {
         _selectedPlainPolygonLayerId,
         _layerProps(_selectedPlainPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_selectedPlainPolygonLayerId),
-          fillColor: "#4CAF50",
+          // The landmark's marker style colour, lightened; green otherwise.
+          fillColor: _kSelectedPolygonFill,
           // Constant: it lies under both patches, which cover it where they
           // are drawn, and over the sections, so a selected section or a
           // selected room inside one still shows.
           fillOpacity: op(0.6),
-          fillOutlineColor: "#4CAF50",
+          fillOutlineColor: _kSelectedPolygonFill,
         )),
         filter: [
           "all",
@@ -6601,7 +6821,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _layerProps(_selectedExtrudedPolygonLayerId,
             (op) => FillExtrusionLayerProperties(
           visibility: _visibility(_selectedExtrudedPolygonLayerId),
-          fillExtrusionColor: "#4CAF50",
+          fillExtrusionColor: _kSelectedPolygonFill,
           fillExtrusionHeight: ["get", "height"],
           fillExtrusionBase: ["get", "base_height"],
           // Zeroed in 2D by the renderer to suppress residual shading. That is
@@ -6627,7 +6847,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           _layerProps(_selectedExtrudedPolygonLayerId,
               (op) => FillExtrusionLayerProperties(
                     visibility: _visibility(_selectedExtrudedPolygonLayerId),
-                    fillExtrusionColor: "#4CAF50",
+                    fillExtrusionColor: _kSelectedPolygonFill,
                     fillExtrusionHeight: ["get", "height"],
                     fillExtrusionBase: ["get", "base_height"],
                     fillExtrusionOpacity:
@@ -6862,6 +7082,7 @@ class MaplibreMapProvider extends BaseMapProvider {
       _normalTextMarkerLayerId,
       "$_normalIconMarkerLayerId-withSectionId",
       "$_normalIconMarkerLayerId-withoutSectionId",
+      _markerDotLayerId,
       _customRenderingMarkerLayerId,
       _fixedMarkerLayerId,
       _priorityMarkerLayerId,
