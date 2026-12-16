@@ -3324,6 +3324,18 @@ class MaplibreMapProvider extends BaseMapProvider {
       };
     }).toList();
 
+    // Within one fill layer features draw in source order. The patch-below
+    // layer holds the campus and building boundaries together, so the campus
+    // boundary goes first to keep every building boundary drawn above it.
+    bool isCampusBoundary(Map f) {
+      final props = f['properties'] as Map;
+      return props['boundary'] == true && props['campus'] == true;
+    }
+    final campusBoundaries = features.where(isCampusBoundary).toList();
+    features
+      ..removeWhere(isCampusBoundary)
+      ..insertAll(0, campusBoundaries);
+
     final patternKeys = features
         .where((f) => (f['properties'] as Map)['hasPattern'] == true)
         .map((f) => (f['properties'] as Map)['pattern'])

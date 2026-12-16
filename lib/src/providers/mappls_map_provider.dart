@@ -832,6 +832,22 @@ class MapplsMapProvider extends BaseMapProvider {
       };
     }).toList();
 
+    // Within one fill layer features draw in source order. The patch layers
+    // hold the campus and building boundaries together, so the campus
+    // boundary goes first to keep every building boundary drawn above it.
+    final campus = campusBuildingId;
+    bool isCampusBoundary(Map f) {
+      final props = f['properties'] as Map;
+      return campus != null &&
+          props['boundary'] == true &&
+          GeoJsonUtils.extractKeyValueMap(props['id'].toString())['buildingID'] ==
+              campus;
+    }
+    final campusBoundaries = features.where(isCampusBoundary).toList();
+    features
+      ..removeWhere(isCampusBoundary)
+      ..insertAll(0, campusBoundaries);
+
     await controller.setGeoJsonSource(
       _polygonSourceId,
       {
