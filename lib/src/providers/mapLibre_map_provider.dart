@@ -1218,7 +1218,13 @@ class MaplibreMapProvider extends BaseMapProvider {
           // Kept trivial — just a timestamp — so cosmetic per-frame work elsewhere
           // can back off while the map is in motion. `trackCameraPosition: true`
           // already streams these events, so handling them adds no channel traffic.
-          onCameraMove: (_) => _lastCameraMove = DateTime.now(),
+          onCameraMove: (position) {
+            _lastCameraMove = DateTime.now();
+            final c = _controller;
+            if (c != null) {
+              unawaited(_syncSectionedMarkerFilter(c, position.zoom));
+            }
+          },
           myLocationEnabled: config.showUserLocation,
           myLocationTrackingMode: MyLocationTrackingMode.none,
           compassEnabled: false,
@@ -1538,17 +1544,18 @@ class MaplibreMapProvider extends BaseMapProvider {
   //                                and markers under a section (`sectionId` on
   //                                the landmark) hide.
   //   campus <= zoom < building    the patch above each building and its label
-  //                                appear; sections fade away. Every other
-  //                                element stays — including those that were
-  //                                under a section, now that it is gone.
+  //                                appear; sections and every marker fade
+  //                                away. Rooms stay — including those that
+  //                                were under a section, now that it is gone.
   //   zoom < campus                the patch above the campus and its label
   //                                appear; the building patches fade away, and
-  //                                rooms and landmarks hide under the campus.
+  //                                rooms hide under the campus.
   //
-  // So rooms and landmarks are drawn down to [campusPatchZoom], minus the
-  // section tier for those under a section ([_featureShownAt]); the campus
-  // patch and label are drawn BELOW one zoom ([_coveredOpacity]); sections and
-  // building patches inside one tier ([_windowOpacity]). Every opacity curve,
+  // So rooms are drawn down to [campusPatchZoom], minus the section tier for
+  // those under a section ([_featureShownAt]); markers only down to
+  // [buildingPatchZoom], or [sectionZoom] under a section ([_markerShownAt]);
+  // the campus patch and label are drawn BELOW one zoom ([_coveredOpacity]);
+  // sections and building patches inside one tier ([_windowOpacity]). Every opacity curve,
   // label zoom range and tap check below is derived from those zooms.
   //
   // "Building" vs "campus" is the `Boundary` polygon / landmark's building:
@@ -1581,11 +1588,14 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// covers does the opposite.
   static const double _kTierFadeSpan = 0.5;
 
-  /// The markers' own, shorter fade at the campus edge (y → z). Zooming out,
-  /// they start fading as the campus patch does but are gone after this much,
-  /// instead of lingering over the half-drawn patch for the whole
-  /// [_kTierFadeSpan].
-  static const double _kMarkerCampusFadeSpan = 0.15;
+  /// How long the OUTGOING side of an edge takes to fade: half of
+  /// [_kTierFadeSpan]. Zooming out past an edge, what replaces (sections, a
+  /// building patch, the campus patch) fades in over [_kTierFadeSpan], and
+  /// what it replaces (markers under a section, the sections, the building
+  /// patches) is gone halfway through — so the two never sit half-drawn on
+  /// top of each other for the whole fade.
+  static const double _kOutgoingFadeSpan = _kTierFadeSpan / 2;
+
 
   /// Feature flags the per-feature curves switch on. Written by
   /// [_updatePolygonSource] and the marker feature builder.
@@ -1622,6 +1632,16 @@ class MaplibreMapProvider extends BaseMapProvider {
     return boundaries.isNotEmpty ? boundaries : _polygons;
   }
 
+  /// Whether the venue has a campus patch to hand over to: a boundary on
+  /// [campusBuildingId]. Without one, nothing replaces the building patches
+  /// below [campusPatchZoom], so they stay (see [_buildingPatchOpacity]).
+  bool _computeHasCampus() => _polygons.any((p) =>
+      p.properties?['type']?.toString().toLowerCase() == 'boundary' &&
+      _isCampusFeature(p.id));
+
+  /// [_computeHasCampus] as last applied by [_applyZoomTiers].
+  bool _hasCampus = true;
+
   /// Whether the feature with composite key [id] belongs to the campus.
   bool _isCampusFeature(String id) {
     final campus = campusBuildingId;
@@ -1633,46 +1653,49 @@ class MaplibreMapProvider extends BaseMapProvider {
   bool _isUnderSection(GeoJsonPolygon p) =>
       (p.properties?['sectionId']?.toString() ?? '').isNotEmpty;
 
-  /// How much of a room / landmark shows at [zoom], 0..1.
+  /// How much of a room shows at [zoom], 0..1. (Markers go sooner: see
+  /// [_markerShownAt].)
   ///
-  /// Everything is drawn down to [campusPatchZoom], where the campus patch
+  /// Every room is drawn down to [campusPatchZoom], where the campus patch
   /// covers it. One under a section is additionally hidden while its section
   /// is drawn (the section tier), and comes back once the section has faded
   /// away under the building patches.
   ///
-  /// [campusSpan] is how long it takes to go at the campus edge: the tier
-  /// fade for rooms, [_kMarkerCampusFadeSpan] for markers.
-  double _featureShownAt(bool underSection, double zoom,
-      {double campusSpan = _kTierFadeSpan}) {
+  /// Being covered is the outgoing side of an edge, so it takes
+  /// [_kOutgoingFadeSpan]: under a section they are gone halfway through the
+  /// section's fade-in, and come back as quickly as the section fades out.
+  double _featureShownAt(bool underSection, double zoom) {
     final t = _zoomTiers;
-    final uncovered = _shownFrom(t.campus, zoom, span: campusSpan);
+    const out = _kOutgoingFadeSpan;
+    final uncovered = _shownFrom(t.campus, zoom, span: out);
     if (!underSection) return uncovered;
-    final sectionDrawn =
-        _shownFrom(t.building, zoom) * (1.0 - _shownFrom(t.section, zoom));
+    final sectionDrawn = _shownFrom(t.building, zoom, span: out) *
+        (1.0 - _shownFrom(t.section, zoom, span: out));
     return uncovered * (1.0 - sectionDrawn);
   }
 
-  /// [_featureShownAt] as a yes/no for taps: past the middle of its fade. A
-  /// faded symbol is still placed and still returned by
-  /// queryRenderedFeatures, so taps go by this, not by the query.
-  bool _isFeatureShownAt(bool underSection, double? zoom,
-          {double campusSpan = _kTierFadeSpan}) =>
-      zoom == null ||
-      _featureShownAt(underSection, zoom, campusSpan: campusSpan) >= 0.5;
+  /// [_featureShownAt] as a yes/no for taps: past the middle of its fade.
+  /// The hit test runs on in-memory shapes, so taps go by this.
+  bool _isFeatureShownAt(bool underSection, double? zoom) =>
+      zoom == null || _featureShownAt(underSection, zoom) >= 0.5;
+
+  /// How much of a marker shows at [zoom], 0..1.
+  ///
+  /// Markers exist only in the first two tiers: one under a section until
+  /// [sectionZoom] (its section replaces it), every other one until
+  /// [buildingPatchZoom] (the building patches replace it). Both are the
+  /// outgoing side of their edge, so they take [_kOutgoingFadeSpan].
+  double _markerShownAt(bool underSection, double zoom) {
+    final t = _zoomTiers;
+    return _shownFrom(underSection ? t.section : t.building, zoom,
+        span: _kOutgoingFadeSpan);
+  }
 
   /// How much of something drawn from [edge] up shows at [zoom], 0..1.
   double _shownFrom(double edge, double zoom,
       {double span = _kTierFadeSpan}) {
     if (!_fadeEnabled) return zoom >= edge ? 1.0 : 0.0;
     return ((zoom - edge + span) / span).clamp(0.0, 1.0);
-  }
-
-  /// Whether something drawn from [edge] up counts as on screen at [zoom]:
-  /// past the middle of its fade. A faded symbol is still placed and still
-  /// returned by queryRenderedFeatures, so taps go by this, not by the query.
-  bool _isShownFrom(double edge, double? zoom) {
-    if (zoom == null) return true;
-    return zoom >= (_fadeEnabled ? edge - _kTierFadeSpan / 2 : edge);
   }
 
   /// [full] scaled by [h]; collapses the trivial ends so the common case
@@ -1715,52 +1738,115 @@ class MaplibreMapProvider extends BaseMapProvider {
     return expr;
   }
 
-  /// Opacity for rooms and landmarks: [base] scaled by [_featureShownAt],
-  /// picked per feature from its `sectionId` flag.
+  /// Opacity for rooms: [base] scaled by [_featureShownAt], picked per
+  /// feature from its `sectionId` flag.
   ///
   /// `op` wraps [base] — the uncovered value — so a host opacity override sets
   /// how strong the layer is, without ever drawing it through a cover.
-  Object? _revealedOpacity(_OpacityResolver op, Object base,
-      {double campusSpan = _kTierFadeSpan}) {
+  Object? _revealedOpacity(_OpacityResolver op, Object base) {
     final t = _zoomTiers;
+    const out = _kOutgoingFadeSpan;
     final full = op(base);
     return _zoomCurve(
       [t.section, t.building, t.campus],
-      (z) {
-        final underSection = _scaled(
-            _featureShownAt(true, z, campusSpan: campusSpan), full);
-        final elsewhere = _scaled(
-            _featureShownAt(false, z, campusSpan: campusSpan), full);
-        return ["case", _kUnderSection, underSection, elsewhere];
-      },
-      extraStops: [t.campus - campusSpan],
+      (z) => [
+        "case",
+        _kUnderSection, _scaled(_featureShownAt(true, z), full),
+        _scaled(_featureShownAt(false, z), full),
+      ],
+      extraStops: [t.campus - out, t.building - out, t.section - out],
     );
   }
 
-  /// [_revealedOpacity] for the marker layers: they go faster than the rooms
-  /// at the campus edge ([_kMarkerCampusFadeSpan]).
-  Object? _markerOpacity(_OpacityResolver op) =>
-      _revealedOpacity(op, 1.0, campusSpan: _kMarkerCampusFadeSpan);
+  /// Opacity for a marker layer: 1 scaled by [_markerShownAt] for markers
+  /// under a section ([underSection]) or for the rest. `op` wraps the
+  /// uncovered value.
+  ///
+  /// Zoom only, never per feature. MapLibre evaluates an expression that
+  /// mixes `zoom` with feature data ("composite") only at whole zoom levels
+  /// and blends linearly between them, so a quarter-level fade comes out as a
+  /// marker still ~40% drawn half a level past where it should be gone. A
+  /// zoom-only curve is evaluated at the exact zoom. The section split is
+  /// therefore made per LAYER: the icon layers are split by `sectionId`, and
+  /// the mixed layers drop their sectioned markers by filter
+  /// ([_syncSectionedMarkerFilter]).
+  Object? _markerOpacity(_OpacityResolver op, {bool underSection = false}) {
+    final t = _zoomTiers;
+    final edge = underSection ? t.section : t.building;
+    final full = op(1.0);
+    return _zoomCurve(
+      [edge],
+      (z) => _scaled(_markerShownAt(underSection, z), full),
+      extraStops: [edge - _kOutgoingFadeSpan],
+    );
+  }
+
+  /// Base filters of the marker layers that hold markers both under a section
+  /// and not, by layer id; recorded by [_mixedMarkerFilter].
+  final Map<String, List<Object>> _mixedMarkerBaseFilters = {};
+
+  /// Whether the mixed marker layers currently drop their sectioned markers.
+  bool _sectionedMarkersFiltered = false;
+
+  /// [base] for a mixed marker layer, recorded so
+  /// [_syncSectionedMarkerFilter] can swap it, plus the sectioned-marker
+  /// exclusion while that is on.
+  List<Object> _mixedMarkerFilter(String layerId, List<Object> base) {
+    _mixedMarkerBaseFilters[layerId] = base;
+    return _sectionedMarkersFiltered
+        ? <Object>["all", base, ["!", _kUnderSection]]
+        : base;
+  }
+
+  /// Hides / shows the sectioned markers of the mixed marker layers as [zoom]
+  /// crosses the middle of their fade at [sectionZoom] — the same point the
+  /// split icon layer reaches 50% and taps switch ([_landmarkTapFilterAt]).
+  /// They pop rather than fade (a filter cannot fade); the rest of each layer
+  /// keeps its exact zoom fade. Cheap to call on every camera move: it only
+  /// talks to the map when the side changes.
+  Future<void> _syncSectionedMarkerFilter(
+      MapLibreMapController controller, double? zoom) async {
+    if (zoom == null) return;
+    final hide = _markerShownAt(true, zoom) < 0.5;
+    if (hide == _sectionedMarkersFiltered) return;
+    _sectionedMarkersFiltered = hide;
+    for (final e in _mixedMarkerBaseFilters.entries.toList()) {
+      try {
+        await controller.setFilter(e.key, _mixedMarkerFilter(e.key, e.value));
+      } catch (_) {
+        // Layer not on the map (yet / any more) — its next add reads the flag.
+      }
+    }
+  }
 
   /// [_revealedOpacity] for a whole layer revealed from [edge] — for layers
   /// that cannot vary per feature (fill-extrusion opacity) or whose features
-  /// all share one tier.
+  /// all share one tier. Outgoing below [edge], so it takes
+  /// [_kOutgoingFadeSpan].
   Object? _revealedFromOpacity(_OpacityResolver op, Object base, double edge) {
+    const out = _kOutgoingFadeSpan;
     final full = op(base);
-    return _zoomCurve([edge], (z) => _scaled(_shownFrom(edge, z), full));
+    return _zoomCurve([edge], (z) => _scaled(_shownFrom(edge, z, span: out), full),
+        extraStops: [edge - out]);
   }
 
-  /// Opacity for something drawn in ONE tier: [base] from [from] up to [to],
-  /// fading out at both ends — as the zoom rises to [to] (the tier above takes
-  /// over) and as it drops under [from] (the tier below takes over). For the
+  /// How much of something drawn in ONE tier — from [from] up to [to] —
+  /// shows at [zoom], 0..1. At [to] it is the incoming side (it fades in
+  /// over [_kTierFadeSpan] as the zoom drops under [to]); at [from] it is the
+  /// outgoing side (the tier below replaces it, in [_kOutgoingFadeSpan]).
+  double _windowShownAt(double from, double to, double zoom) =>
+      _shownFrom(from, zoom, span: _kOutgoingFadeSpan) *
+      (1.0 - _shownFrom(to, zoom));
+
+  /// Opacity for something drawn in ONE tier ([_windowShownAt]): the
   /// sections (building → section) and the building patches (campus →
   /// building), with their labels. `op` sits on the drawn value only.
   Object? _windowOpacity(
       _OpacityResolver op, Object base, double from, double to) {
     final full = op(base);
     return _zoomCurve(
-        [from, to],
-        (z) => _scaled(_shownFrom(from, z) * (1.0 - _shownFrom(to, z)), full));
+        [from, to], (z) => _scaled(_windowShownAt(from, to, z), full),
+        extraStops: [from - _kOutgoingFadeSpan]);
   }
 
   /// Opacity for the sections and their labels: the section tier only.
@@ -1768,9 +1854,13 @@ class MaplibreMapProvider extends BaseMapProvider {
       _windowOpacity(op, base, _zoomTiers.building, _zoomTiers.section);
 
   /// Opacity for the building patches and their labels: the building patch
-  /// tier only — the campus patch replaces them further out.
-  Object? _buildingPatchOpacity(_OpacityResolver op, Object base) =>
-      _windowOpacity(op, base, _zoomTiers.campus, _zoomTiers.building);
+  /// tier only — the campus patch replaces them further out. A venue with no
+  /// campus ([_hasCampus]) has nothing to replace them, so there they stay at
+  /// every zoom below [buildingPatchZoom]; otherwise the bare patch below the
+  /// building would show through.
+  Object? _buildingPatchOpacity(_OpacityResolver op, Object base) => _hasCampus
+      ? _windowOpacity(op, base, _zoomTiers.campus, _zoomTiers.building)
+      : _coveredOpacity(op, base, _zoomTiers.building);
 
   /// Opacity for the campus patch and its label: [base] below [edge] (the
   /// lowest tier, so it has no lower end), fading out as the zoom reaches it.
@@ -1783,20 +1873,22 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// queryRenderedFeatures filter for the landmarks on screen at [zoom] (null:
   /// all of them), or `none` when every landmark is covered.
   ({bool none, List<Object>? filter}) _landmarkTapFilterAt(double? zoom) {
-    const span = _kMarkerCampusFadeSpan;
-    final elsewhere = _isFeatureShownAt(false, zoom, campusSpan: span);
-    final underSection = _isFeatureShownAt(true, zoom, campusSpan: span);
+    bool shown(bool underSection) =>
+        zoom == null || _markerShownAt(underSection, zoom) >= 0.5;
+    final elsewhere = shown(false);
+    final underSection = shown(true);
     if (elsewhere && underSection) return (none: false, filter: null);
     if (elsewhere) return (none: false, filter: <Object>["!", _kUnderSection]);
     if (underSection) return (none: false, filter: _kUnderSection.cast<Object>());
     return (none: true, filter: null);
   }
 
-  /// Whether section polygons take taps at [zoom]: drawn, i.e. inside the
-  /// section tier ([buildingPatchZoom] up to [sectionZoom]).
+  /// Whether section polygons take taps at [zoom]: past the middle of their
+  /// fade inside the section tier ([buildingPatchZoom] up to [sectionZoom]).
   bool _sectionsTappableAt(double? zoom) {
+    if (zoom == null) return false;
     final t = _zoomTiers;
-    return !_isShownFrom(t.section, zoom) && _isShownFrom(t.building, zoom);
+    return _windowShownAt(t.building, t.section, zoom) >= 0.5;
   }
 
   /// Animation played when a marker is tapped / selected. Defaults to
@@ -3463,6 +3555,7 @@ class MaplibreMapProvider extends BaseMapProvider {
     final next = _deriveTiers(_calculateFitZoom(_tierBasis, screenSize: _screenSize));
     final current = _tiers;
     if (current != null &&
+        _computeHasCampus() == _hasCampus &&
         (current.section - next.section).abs() < 0.01 &&
         (current.building - next.building).abs() < 0.01 &&
         (current.campus - next.campus).abs() < 0.01) {
@@ -6183,7 +6276,7 @@ class MaplibreMapProvider extends BaseMapProvider {
                   // Hidden under its section / patch ("Zoom tiers").
                   _markerOpacity(op),
                   visibility: _visibility(_normalTextMarkerLayerId))),
-          filter: [
+          filter: _mixedMarkerFilter(_normalTextMarkerLayerId, [
             "all",
             ["!", ["to-boolean", ["get", "overlapOverride"]]],
             ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6195,7 +6288,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             // The selected marker's label is drawn (enlarged) by Layer 10 —
             // don't also draw it here at rest size underneath.
             ["!", ["to-boolean", ["get", "isSelected"]]],
-          ],
+          ]),
           enableInteraction: true,
           belowLayerId: null,
           minzoom: 18.0
@@ -6210,7 +6303,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             (op) => _normalIconLayerProps(
                 sortBase: 3000,
                 // Hidden while its section is drawn.
-                opacity: _markerOpacity(op),
+                opacity: _markerOpacity(op, underSection: true),
                 visibility:
                     _visibility("$_normalIconMarkerLayerId-withSectionId"))),
         filter: [
@@ -6304,7 +6397,7 @@ class MaplibreMapProvider extends BaseMapProvider {
                   // Hidden under its section / patch, like the marker.
                   iconOpacity: _markerOpacity(op),
                 )),
-        filter: [
+        filter: _mixedMarkerFilter(_markerDotLayerId, [
           "all",
           ["!", ["to-boolean", ["get", "overlapOverride"]]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6316,7 +6409,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "isSelected"]]],
           ["!", ["to-boolean", ["get", "customRendering"]]],
           ["to-boolean", ["get", "icon"]],
-        ],
+        ]),
         enableInteraction: true,
         belowLayerId: await _webSafeBelowLayerId(
             controller, "$_normalIconMarkerLayerId-withSectionId"),
@@ -6330,7 +6423,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             _customRenderingMarkerLayerId,
             (op) => _customRenderingLayerProps(_markerOpacity(op),
                 visibility: _visibility(_customRenderingMarkerLayerId))),
-        filter: [
+        filter: _mixedMarkerFilter(_customRenderingMarkerLayerId, [
           "all",
           ["!", ["to-boolean", ["get", "overlapOverride"]]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6344,7 +6437,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "isSelected"]]],
           ["to-boolean", ["get", "customRendering"]],
           ["to-boolean", ["get", "icon"]],
-        ],
+        ]),
         enableInteraction: true,
       );
 
@@ -6362,7 +6455,7 @@ class MaplibreMapProvider extends BaseMapProvider {
                   visibility: _visibility(_fixedMarkerLayerId,
                       internalVisible: !_config.immersive),
                 )),
-        filter: [
+        filter: _mixedMarkerFilter(_fixedMarkerLayerId, [
           "all",
           ["!", ["to-boolean", ["get", "overlapOverride"]]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6370,7 +6463,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "subSection"]]],
           ["!", ["to-boolean", ["get", "boundary"]]],
           ["to-boolean", ["get", "bearing"]],
-        ],
+        ]),
         enableInteraction: true,
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
@@ -6396,20 +6489,12 @@ class MaplibreMapProvider extends BaseMapProvider {
             textAnchor: "center",
             iconAllowOverlap: false,
             textAllowOverlap: false,
-            iconOpacity: op(const [
-              "interpolate",
-              ["linear"],
-              ["zoom"],
-              12.0, 0.0,
-              14.0, 1.0
-            ]),
-            textOpacity: op(const [
-              "interpolate",
-              ["linear"],
-              ["zoom"],
-              12.0, 0.0,
-              14.0, 1.0
-            ]),
+            // Like every other marker: gone as the building patches come in,
+            // in half their fade ([_kOutgoingFadeSpan]).
+            iconOpacity:
+                _revealedFromOpacity(op, 1.0, _zoomTiers.building),
+            textOpacity:
+                _revealedFromOpacity(op, 1.0, _zoomTiers.building),
           )),
           filter: ["to-boolean", ["get", "subSection"]],
           enableInteraction: true,
@@ -6528,7 +6613,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           iconOpacity: _markerOpacity(op),
           textOpacity: _markerOpacity(op),
         )),
-        filter: ["to-boolean", ["get", "isPriority"]],
+        filter: _mixedMarkerFilter(_priorityMarkerLayerId, ["to-boolean", ["get", "isPriority"]]),
         enableInteraction: true,
         belowLayerId: null,
       );
@@ -6567,14 +6652,14 @@ class MaplibreMapProvider extends BaseMapProvider {
           iconOpacity: _markerOpacity(op),
           textOpacity: _markerOpacity(op),
         )),
-        filter: [
+        filter: _mixedMarkerFilter(_overlapOverrideMarkerLayerId, [
           "all",
           ["to-boolean", ["get", "overlapOverride"]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
           ["!", ["to-boolean", ["get", "section"]]],
           ["!", ["to-boolean", ["get", "subSection"]]],
           ["!", ["to-boolean", ["get", "boundary"]]],
-        ],
+        ]),
         enableInteraction: true,
         belowLayerId: null,
       );
@@ -7069,7 +7154,9 @@ class MaplibreMapProvider extends BaseMapProvider {
       _tiers = _deriveTiers(
           _calculateFitZoom(_tierBasis, screenSize: _screenSize));
     }
-    print('zoom tiers: $_zoomTiers (campus $campusBuildingId)');
+    _hasCampus = _computeHasCampus();
+    print('zoom tiers: $_zoomTiers (campus $campusBuildingId, '
+        '${_hasCampus ? 'has' : 'no'} campus boundary)');
 
     await _addZoneLabelLayers(controller);
 
@@ -7099,11 +7186,16 @@ class MaplibreMapProvider extends BaseMapProvider {
       _fixedMarkerLayerId,
       _priorityMarkerLayerId,
       _overlapOverrideMarkerLayerId,
+      _subSectionMarkerLayerId,
       if (_isFurnitureLayerEnabled) ...[
         _furnitureFillLayerId,
         _furnitureLayerId,
       ],
     ]);
+
+    // The section edge may have moved past the camera: re-check which side
+    // the mixed marker layers' sectioned markers belong on.
+    await _syncSectionedMarkerFilter(controller, controller.cameraPosition?.zoom);
 
     // The venue is now genuinely on screen: polygons pushed, tiers applied,
     // marker layers retuned. This is the point hosts need in order to aim the
@@ -7166,7 +7258,7 @@ class MaplibreMapProvider extends BaseMapProvider {
       belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
       // Its own range, so it is not placed where it is invisible: from the
       // start of its fade-out under the building patches, up to [sectionZoom].
-      minzoom: _fadeEnabled ? t.building - _kTierFadeSpan : t.building,
+      minzoom: _fadeEnabled ? t.building - _kOutgoingFadeSpan : t.building,
       maxzoom: t.section,
     );
 
@@ -7189,8 +7281,11 @@ class MaplibreMapProvider extends BaseMapProvider {
       ],
       enableInteraction: true,
       belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
-      // Its tier only, so it is not placed where it is invisible.
-      minzoom: _fadeEnabled ? t.campus - _kTierFadeSpan : t.campus,
+      // Its tier only, so it is not placed where it is invisible — and with
+      // no campus to replace it, every zoom below its tier too.
+      minzoom: !_hasCampus
+          ? null
+          : (_fadeEnabled ? t.campus - _kOutgoingFadeSpan : t.campus),
       maxzoom: t.building,
     );
 

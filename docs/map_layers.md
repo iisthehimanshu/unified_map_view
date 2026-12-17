@@ -133,8 +133,8 @@ zooms `sectionZoom > buildingPatchZoom > campusPatchZoom`:
 |---|---|---|
 | `≥ sectionZoom` | rooms, landmarks, patch below the buildings | sections, every patch above |
 | `buildingPatchZoom … sectionZoom` | + sections and their labels | rooms and landmarks under a section (`sectionId` on the landmark) |
-| `campusPatchZoom … buildingPatchZoom` | + patch above each building and its name; every other element stays (rooms sit under the patch, landmarks draw over it), including those that were under a section | sections and their labels fade away |
-| `< campusPatchZoom` | patch above the campus and its name | every room and landmark; building patches and their names fade away |
+| `campusPatchZoom … buildingPatchZoom` | + patch above each building and its name; rooms stay (under the patch), including those that were under a section | sections and their labels; every landmark marker |
+| `< campusPatchZoom` | patch above the campus and its name | every room; building patches and their names fade away |
 
 Each tier hands over to the next: sections, building patches and the campus
 patch are never drawn together, except while two cross-fade at an edge. For
@@ -142,6 +142,11 @@ that half level, label collisions go campus name > building names > section
 names: the three label layers are stacked in that order above every landmark
 layer (MapLibre places symbol layers top-down). Each label layer is only placed
 within its own tier, so a hidden label never knocks out a landmark.
+
+A venue with no campus boundary (no `Boundary` on `campusBuildingId`) has
+nothing to take over from the building patches below `campusPatchZoom`, so
+they and their names stay drawn at every zoom below `buildingPatchZoom`;
+otherwise the bare patch below the building would show through.
 
 "Campus" is the building whose id is `VenueData.campusBuildingId`
 (`UnifiedMapController.setCampusBuildingId`, set when a venue loads); every
@@ -569,10 +574,20 @@ curves become steps and everything switches exactly at the edge.
 
 Only the dissolve changes: what is drawn at which zoom is the same either way.
 
-One exception to the half-level dissolve: at the campus edge (y → z) markers
-fade over 0.15 of a level (`_kMarkerCampusFadeSpan`), so zooming out they are
-gone while the campus patch is still only a third drawn, rather than
-lingering over it.
+At each edge the incoming side fades in over half a level and the outgoing
+side fades out in half that (`_kOutgoingFadeSpan`, a quarter level), so it is
+gone while what replaces it is still only half drawn: markers under a section
+as the sections come in, the sections and every other marker as the building
+patches come in, the building patches as the campus patch comes in.
+
+Marker opacity curves depend on zoom only. MapLibre evaluates a curve that
+mixes `zoom` with feature data only at whole zoom levels and blends between
+them, which left markers ~40% drawn over a fully drawn building patch. So the
+section split is made per layer: the icon layer with a `sectionId` fades at
+`sectionZoom`, every other marker layer at `buildingPatchZoom`, and the layers
+that hold both kinds (text, dots, custom-rendering, entry pins, priority,
+overlap-override) drop their sectioned markers by filter as the camera crosses
+the section edge (they pop rather than fade).
 
 Config key: `fade`. Provider hook: `BaseMapProvider.setFade`, implemented by the
 MapLibre provider and a no-op elsewhere.
