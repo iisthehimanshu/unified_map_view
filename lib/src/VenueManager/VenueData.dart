@@ -362,8 +362,22 @@ class VenueData{
   GeoJsonFeature? findLocation(String polyId){
     GlobalAppGeoJsonDataModel model = GlobalAppGeoJsonDataModel.fromJson(json);
     if (model.data == null) return null;
-    final feature = model.data!.firstWhere((feature)=>(feature.id == polyId || feature.properties?["polyId"] == polyId || feature.properties?["clientId"] == polyId));
-    return GeoJsonFeature.fromJson(feature.toJson());
+    for (final feature in model.data!) {
+      if (feature.id == polyId ||
+          feature.properties?["polyId"] == polyId ||
+          _hasClientId(feature.properties, polyId)) {
+        return GeoJsonFeature.fromJson(feature.toJson());
+      }
+    }
+    return null;
+  }
+
+  /// Whether [id] is in the feature's `clientIds` list. Several ids can thus
+  /// open one landmark.
+  static bool _hasClientId(Map<dynamic, dynamic>? properties, String id) {
+    final clientIds = properties?["clientIds"];
+    return clientIds is List &&
+        clientIds.any((clientId) => clientId?.toString().trim() == id);
   }
 
   void findBuildingCenters() {
