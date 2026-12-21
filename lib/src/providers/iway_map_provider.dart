@@ -18,6 +18,7 @@ import 'package:unified_map_view/src/models/selectedLocation.dart';
 import '../utils/UnifiedMarkerCreator.dart';
 import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/geoJson/predefined_markers.dart';
+import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
 import '../enums/Theme.dart';
 import '../VenueManager/VenueData.dart';
@@ -153,7 +154,6 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// Map image id for the path direction arrow.
   static const String _kPathArrowImageId = '__path_arrow__';
-  static const String _kPathBigArrowImageId = '__path_big_arrow__';
 
   /// Marker ids for which icon/text overlap is temporarily forced on. These
   /// markers are routed into a dedicated always-visible layer (and excluded
@@ -239,7 +239,6 @@ class IwayMapProvider extends BaseMapProvider {
   /// Zoom the arrow points were last laid out for.
   double? _arrowsBuiltZoom;
   final String _pathCornerSourceId = 'path-corners-source';
-  final String _pathBigArrowLayerId = 'path-big-arrow-layer';
   final String _pathShineSourceId = 'path-shine-source';
   final String _pathShineLayerId = 'path-shine-layer';
   static const String _kShineImageId = '__path_shine__';
@@ -251,64 +250,6 @@ class IwayMapProvider extends BaseMapProvider {
   final Map<String, List<MapLocation>> _cornerRoutes = {};
   String? _visibleTurnKey;
   MapLocation? _navigationPosition;
-
-  /// The square canvas [UnifiedMarkerCreator.createBentArrow] bakes the big
-  /// corner arrow at (its `size` default), and the fraction of that square
-  /// the visible tail+shaft+head actually spans lengthwise (tailLength 0.45 +
-  /// headShaftLength 0.25 + headTipLength 0.22 = 0.92, from that function).
-  /// [_pathBigArrowLayerId]'s on-screen footprint is this times its current
-  /// `iconSize` — used below to keep the "does it fit on this segment" filter
-  /// and the declutter spacing in [_refreshCornerVisibility] in sync with the
-  /// arrow's REAL current pixel size instead of a guessed flat constant that
-  /// quietly stopped matching it (which is what let arrows overflow their
-  /// segment and collide at some zooms while looking tiny at others).
-  static const double _kArrowBakePx = 256.0;
-  static const double _kArrowVisibleSpanFraction = 0.92;
-
-  /// zoom -> iconSize stops for the big-arrow layer's `iconSize` expression
-  /// (set where [_pathBigArrowLayerId] is added). Only 2 stops, deliberately:
-  /// with exactly 2, ANY pair of values is automatically self-consistent
-  /// with the "exponential" curve MapLibre draws between them for SOME base
-  /// — [_arrowIconSizeForZoom] doesn't hardcode that base, it derives the
-  /// same curve straight from these two values, so it can never drift out of
-  /// sync with what's declared in the expression below the way a 3rd
-  /// (redundant, hand-computed) stop could. Exponential — not linear —
-  /// because that's the shape that keeps the arrow's size relative to the
-  /// path (which scales at the same zoom-dependent rate) constant, instead
-  /// of relative to the screen; a pure base-2 curve (min 0.2 / max 3.2, tried
-  /// 2026-09-17) did that perfectly but over a wider range than wanted —
-  /// these values pull the two ends closer together (bigger at min zoom,
-  /// smaller at max zoom) while keeping the same smooth curve shape between
-  /// them. If you change one of these, change the matching stop in the
-  /// expression below to the exact same value.
-  static const List<List<double>> _arrowSizeStops = [
-    [20.0, 0.35],
-    [24.0, 1.3],
-  ];
-
-  /// Interpolated `iconSize` the big arrow renders at at [zoom], per
-  /// [_arrowSizeStops] — exponential (base 2) between stops, matching the
-  /// layer's own `["interpolate", ["exponential", 2], …]` expression.
-  double _arrowIconSizeForZoom(double zoom) {
-    final stops = _arrowSizeStops;
-    if (zoom <= stops.first[0]) return stops.first[1];
-    if (zoom >= stops.last[0]) return stops.last[1];
-    for (var i = 0; i < stops.length - 1; i++) {
-      final a = stops[i];
-      final b = stops[i + 1];
-      if (zoom >= a[0] && zoom <= b[0]) {
-        final double ratio = b[1] / a[1];
-        final double t = (zoom - a[0]) / (b[0] - a[0]);
-        return a[1] * pow(ratio, t);
-      }
-    }
-    return stops.last[1];
-  }
-
-  /// The big arrow's actual on-screen length (px) at [zoom] — see
-  /// [_kArrowBakePx] / [_kArrowVisibleSpanFraction].
-  double _arrowFootprintPxForZoom(double zoom) =>
-      _kArrowBakePx * _kArrowVisibleSpanFraction * _arrowIconSizeForZoom(zoom);
 
   /// Wall-clock time of the last `onCameraMove` from the native map. Used to
   /// pause cosmetic per-frame source rewrites (the travelling path "shine")
@@ -998,7 +939,8 @@ class IwayMapProvider extends BaseMapProvider {
               _wallLogoLayerAdded = false;
               _wallLogoFeaturesJson = null;
               _wallLogoOpacityJson = null;
-              _registeredCornerArrowAngles.clear();
+              _groupIconIds.clear();
+              _groupIconLoads.clear();
               // Corner arrow/bubble images are wiped with the style, so the next
               // _updatePolylineSource must re-run the full corner pass (which
               // re-registers them) instead of taking the "route unchanged" skip.
@@ -2624,7 +2566,25 @@ class IwayMapProvider extends BaseMapProvider {
       // Named rather than inlined into the push below: the settle re-pushes
       // rebuild features from live marker/icon state instead of resending a
       // stale snapshot, so they need the same builder.
-      List<Map<String, dynamic>> buildFeatures(List<GeoJsonMarker> list) {
+      List<Map<String, dynamic>> buildFeatures(List<GeoJsonMarker> all) {
+        // Lifts standing together draw as one icon with their count: the
+        // first member carries it and the others are left out.
+        final groupOf = <String, MarkerGroup>{};
+        final hiddenIds = <String>{};
+        if (sourceID == _clusterSourceId) {
+          for (final group in _markerGroups(all)) {
+            final ids = group.members.map((m) => m.id);
+            if (ids.contains(selectedMarkerId)) {
+              // A selected member shows as itself, with its name.
+              hiddenIds.addAll(ids.where((id) => id != selectedMarkerId));
+            } else {
+              groupOf[ids.first] = group;
+              hiddenIds.addAll(ids.skip(1));
+            }
+          }
+        }
+        final list = all.where((m) => !hiddenIds.contains(m.id)).toList();
+
         // Denominator for the per-feature sort bias below. Guarded so a single
         // marker cannot divide by zero.
         final biasDenominator = list.isEmpty ? 1 : list.length;
@@ -2638,6 +2598,18 @@ class IwayMapProvider extends BaseMapProvider {
             .toList();
         return list.indexed.map((entry) {
           final (index, marker) = entry;
+          final group = groupOf[marker.id];
+          final position = group?.center ?? marker.position;
+          final groupIcon =
+              group != null && _groupIconIds.contains(_groupIconId(group))
+                  ? _groupIconId(group)
+                  : null;
+          // A lift's icon says it all; its name shows once it is selected.
+          final bool iconOnly = group != null ||
+              (sourceID == _clusterSourceId &&
+                  marker.id != selectedMarkerId &&
+                  _hasUsableIcon(marker) &&
+                  _isLiftMarker(marker));
           // The tap animation scales and rotates about the icon centre, so the
           // marker being animated is anchored centrally for its duration.
           final bool isAnimatingThisMarker = marker.id == _animatingMarkerId;
@@ -2666,14 +2638,14 @@ class IwayMapProvider extends BaseMapProvider {
             'geometry': {
               'type': 'Point',
               'coordinates': [
-                marker.position.longitude,
-                marker.position.latitude
+                position.longitude,
+                position.latitude
               ],
             },
             'properties': {
               // An exhibitor booth shows its logo instead of its name, so the
               // name is only drawn when the logo failed to register.
-              'title': (marker.textVisibility ||
+              'title': !iconOnly && (marker.textVisibility ||
                       (marker.isExhibitorLogo && !_hasUsableIcon(marker)))
                   ? creator.formatText(
                   marker.title ?? "", TextFormat.smartWrap)
@@ -2690,7 +2662,7 @@ class IwayMapProvider extends BaseMapProvider {
                 // markers have no entry and keep the marker id.
                 'icon': _isAnimalMarker(marker)
                     ? _animalDisplayIconId(marker)
-                    : (_mainIconIds[marker.id] ?? marker.id),
+                    : (groupIcon ?? _mainIconIds[marker.id] ?? marker.id),
               // Image id for the zoomed-out (label-less) variant. Shared between
               // every marker with the same photo and pill geometry, so ~190
               // byte-identical uploads collapse to one per distinct photo.
@@ -2763,6 +2735,9 @@ class IwayMapProvider extends BaseMapProvider {
         }).toList();
       }
 
+      if (sourceID == _clusterSourceId) {
+        await _loadGroupIcons(controller, visible);
+      }
       final features = buildFeatures(visible);
 
 
@@ -2863,6 +2838,9 @@ class IwayMapProvider extends BaseMapProvider {
                         .where(_passesMarkerTypeFilter)
                         .toList(growable: false)
                     : snapshot;
+                if (sourceID == _clusterSourceId) {
+                  await _loadGroupIcons(controller, refreshed);
+                }
                 await controller.setGeoJsonSource(sourceID, {
                   "type": "FeatureCollection",
                   "features": buildFeatures(refreshed),
@@ -2873,6 +2851,72 @@ class IwayMapProvider extends BaseMapProvider {
             }),
         ];
       }
+    }
+  }
+
+  // ── Combined markers ─────────────────────────────────────────────────────
+
+  /// Whether [marker] is a lift. Only lifts standing together are drawn as one
+  /// icon with a count; every other marker stays on its own.
+  bool _isLiftMarker(GeoJsonMarker marker) =>
+      marker.priority != true &&
+      !marker.customRendering &&
+      RenderingUtilities.getAssetForLandmark(marker.properties) ==
+          LandmarkAssetType.lift;
+
+  List<MarkerGroup> _markerGroups(List<GeoJsonMarker> markers) =>
+      groupNearbyMarkers(markers, kindOf: (marker) {
+        if (!_isLiftMarker(marker) || !_hasUsableIcon(marker)) return null;
+        // Markers forced visible on their own stay on their own.
+        if (_overlapOverrideIds.any((id) => marker.id.contains(id))) return null;
+        final key = GeoJsonUtils.extractKeyValueMap(marker.id);
+        return '${key['buildingID']}|${key['floor']}';
+      });
+
+  /// Badged icons registered with the current style. Cleared on style reload.
+  final Set<String> _groupIconIds = {};
+
+  /// Loads in flight or done for the current style, so overlapping pushes
+  /// share one bake. Cleared on style reload.
+  final Map<String, Future<void>> _groupIconLoads = {};
+
+  String _groupIconId(MarkerGroup group) =>
+      'group|${group.members.first.assetPath}|${group.count}';
+
+  /// Registers the count-badged icon of every group in [markers]. A group
+  /// whose icon cannot be made falls back to the plain icon.
+  Future<void> _loadGroupIcons(
+      IwayMapController controller, List<GeoJsonMarker> markers) async {
+    await Future.wait([
+      for (final group in _markerGroups(markers))
+        _groupIconLoads[_groupIconId(group)] ??=
+            _loadGroupIcon(controller, group),
+    ]);
+  }
+
+  Future<void> _loadGroupIcon(
+      IwayMapController controller, MarkerGroup group) async {
+    final id = _groupIconId(group);
+    final marker = group.members.first;
+    try {
+      final path = marker.assetPath!;
+      Uint8List? bytes;
+      if (path.startsWith('http')) {
+        bytes = await CacheController().fetchWithCache(path);
+      } else {
+        bytes = (await rootBundle.load(path)).buffer.asUint8List();
+      }
+      if ((bytes == null || bytes.isEmpty) && marker.fallbackAssetPath != null) {
+        bytes = (await rootBundle.load(marker.fallbackAssetPath!))
+            .buffer
+            .asUint8List();
+      }
+      if (bytes == null || bytes.isEmpty) return;
+      await _addImageSafe(controller, _dbgReg(id),
+          await creator.createCountBadgeIcon(iconBytes: bytes, count: group.count));
+      _groupIconIds.add(id);
+    } catch (e) {
+      print('group icon $id failed: $e');
     }
   }
 
@@ -4186,7 +4230,6 @@ class IwayMapProvider extends BaseMapProvider {
     _pathArrowLayerId,
     _pathDashedLayerId,
     _greyOverlayLayerId,
-    _pathBigArrowLayerId,
     _pathShineLayerId,
     _turnBubbleLayerId,
     _normalTextMarkerLayerId,
@@ -4827,19 +4870,8 @@ class IwayMapProvider extends BaseMapProvider {
 
           // Threshold for a "bend"
           if (diff.abs() > 20) {
-            // Exact-angle icon (rounded to 5° purely to cap distinct
-            // textures) instead of the old 6-way bucket — the baked bend now
-            // matches the real geometry of the turn instead of snapping to
-            // the nearest of [-135, -90, -45, 45, 90, 135].
-            final String iconId = await _ensureCornerArrowImage(controller, diff);
             final String turnLabel = _turnLabel(diff);
             final String bubbleIconId = await _ensureTurnBubbleImage(controller, turnLabel);
-
-            // Shorter of the two path segments meeting at this bend. Used by
-            // _refreshCornerVisibility to drop the arrow when that segment is
-            // too short on screen for the fixed-size sprite to sit on.
-            final double segIn = _haversineMeters(line.points[i - 1], line.points[i]);
-            final double segOut = _haversineMeters(line.points[i], line.points[i + 1]);
 
             cornerFeatures.add({
               'type': 'Feature',
@@ -4851,13 +4883,10 @@ class IwayMapProvider extends BaseMapProvider {
                 'path': true,
                 'style': 'solid',
                 'isGreyOverlay': false,
-                'bearing': b1, // Rotate icon by incoming bearing so tail aligns
-                'icon': iconId,
                 'turnBubbleIcon': bubbleIconId,
                 'routeId': line.id,
                 'routeIndex': i,
                 'turnSharpness': diff.abs(),
-                'minSegMeters': segIn < segOut ? segIn : segOut,
               }
             });
           }
@@ -5068,7 +5097,7 @@ class IwayMapProvider extends BaseMapProvider {
     final zoom = cameraPos?.zoom ?? 16.0;
     final lat = cameraPos?.target.latitude ?? 0.0;
 
-    // Below this zoom, hide corner arrows/bubbles entirely — even the
+    // Below this zoom, hide turn bubbles entirely — even the
     // sharpest turn shouldn't survive once the view is zoomed out this far.
     const double hardCutoffZoom = 19;
     if (zoom < hardCutoffZoom) {
@@ -5081,42 +5110,12 @@ class IwayMapProvider extends BaseMapProvider {
 
     final metersPerPixel = 156543.03392 * cos(lat * pi / 180) / pow(2, zoom);
 
-    // The big arrow's actual on-screen length at this zoom (see
-    // _arrowFootprintPxForZoom) — was a flat 55/80px guess that stopped
-    // matching the real sprite (256px baked, see _kArrowBakePx) and let
-    // arrows overflow their segment and collide at higher zooms while
-    // barely mattering at lower ones.
-    final double arrowFootprintPx = _arrowFootprintPxForZoom(zoom);
-
     // Two corners need at least this much room between them, in screen
-    // pixels, for their arrows not to overlap regardless of which way either
-    // one is rotated: the arrow's own length, plus a fixed margin that still
-    // covers the turn bubble sitting on the same point (its original,
-    // unrelated 80px headroom, kept as a floor).
-    const double pixelThresholdFloor = 80.0;
-    final double pixelThreshold =
-        max(pixelThresholdFloor, arrowFootprintPx + 16.0);
+    // pixels, for their callouts not to overlap.
+    const double pixelThreshold = 80.0;
     final double meterThreshold = pixelThreshold * metersPerPixel;
 
-    // A path segment meeting the bend shorter than the arrow's own on-screen
-    // length — a tight route near the destination — would have the arrow
-    // overrun the turn and read as floating free of the path. Flag those per
-    // corner, while keeping the upcoming turn's arrow with its callout.
-    //
-    // The 0.5 factor (some overhang allowed, not an exact fit) is load-
-    // bearing, not cosmetic: because the arrow's size and a segment's on-
-    // screen length both scale at the identical rate with zoom (that's what
-    // makes the arrow track the path's size at every zoom — see
-    // _arrowSizeStops), their ratio for any given FIXED real-world segment
-    // length is the same at every zoom. A segment that's short relative to
-    // the arrow doesn't become "long enough" by zooming — with factor 1.0
-    // (tried 2026-09-17) a segment on the wrong side of that ratio hid its
-    // arrow at literally every zoom, not just some, which is what made a
-    // route with tight turns (e.g. the ~6m-spaced example harness route)
-    // show no arrows anywhere no matter how far you zoomed in.
-    final double arrowFitMinSegPixels = arrowFootprintPx * 0.5;
-
-    // Reserve the actual next turn before decluttering nearby corner arrows.
+    // Reserve the actual next turn before decluttering nearby corners.
     // Otherwise a sharper later bend can replace the turn named by the callout.
     final upcoming = _upcomingTurnFeature();
     final sorted = [..._allCornerFeatures]
@@ -5142,10 +5141,6 @@ class IwayMapProvider extends BaseMapProvider {
       }
       if (tooClose) continue;
 
-      final segMeters =
-          (feature['properties']['minSegMeters'] as num?)?.toDouble();
-      feature['properties']['arrowFits'] = identical(feature, upcoming) || segMeters == null ||
-          segMeters / metersPerPixel >= arrowFitMinSegPixels;
       kept.add(feature);
     }
 
@@ -5353,30 +5348,6 @@ class IwayMapProvider extends BaseMapProvider {
   /// Placeholder image ids already registered with the current style (cleared
   /// on style reload, which wipes addImage()). Avoids re-decoding shared assets.
   final Set<String> _registeredDotImageIds = {};
-
-  /// Corner-arrow angles (rounded to the nearest 5°) already registered with
-  /// the current style. Cleared on style reload same as the placeholder images.
-  final Set<int> _registeredCornerArrowAngles = {};
-
-  String _cornerArrowImageId(int roundedAngle) =>
-      '${_kPathBigArrowImageId}_exact_$roundedAngle';
-
-  /// Registers (once, cached by 5°-rounded angle) a bent-arrow icon whose bend
-  /// matches the real turn angle, and returns its image id. Rounding to 5° is
-  /// purely to cap the number of distinct textures (~72 max) — it is NOT a
-  /// visual bucket like the old 6-way [-135, -90, -45, 45, 90, 135] scheme;
-  /// a 5° step is visually indistinguishable from the exact angle.
-  Future<String> _ensureCornerArrowImage(
-      IwayMapController controller, double diff) async {
-    final int rounded = (diff / 5).round() * 5;
-    final String id = _cornerArrowImageId(rounded);
-    if (!_registeredCornerArrowAngles.contains(rounded)) {
-      final bytes = await creator.createBentArrow(angle: rounded.toDouble());
-      await _addImageSafe(controller, id, bytes);
-      _registeredCornerArrowAngles.add(rounded);
-    }
-    return id;
-  }
 
   final Map<String, String> _registeredTurnBubbleIds = {};
 
@@ -5984,9 +5955,6 @@ class IwayMapProvider extends BaseMapProvider {
     try {
       final bytes = await creator.createDirectionArrow();
       await _addImageSafe(controller, _kPathArrowImageId, bytes);
-
-      final bigBytes = await creator.createBigCornerArrow();
-      await _addImageSafe(controller, _kPathBigArrowImageId, bigBytes);
     } catch (e) {
       print("_loadPathArrowImage $e");
     }
@@ -8449,57 +8417,6 @@ class IwayMapProvider extends BaseMapProvider {
           iconIgnorePlacement: true,
           iconPadding: 0,
         ),
-      );
-
-      // Big corner arrows
-      await _addSymbolLayerSafe(controller,
-        _pathCornerSourceId,
-        _pathBigArrowLayerId,
-        const SymbolLayerProperties(
-          symbolSortKey: -999999,
-          iconImage: ["coalesce", ["get", "icon"], _kPathBigArrowImageId],
-          // Exponential (see _arrowSizeStops — the two stop VALUES here MUST
-          // match that list exactly; they're mirrored by
-          // _arrowIconSizeForZoom so the fit/declutter math below agrees with
-          // what's actually rendered). The 1.3883 base is just whatever
-          // number makes this curve pass through exactly those two stops
-          // (ratio^(1/Δzoom) — recompute it if you change either stop); it
-          // has no significance on its own. Exponential rather than linear
-          // because that's the shape that keeps the arrow's size relative to
-          // the path (which scales at the same zoom-dependent rate) roughly
-          // constant across the range, instead of relative to the screen.
-          iconSize: [
-            "interpolate", ["exponential", 1.3883], ["zoom"],
-            20, 0.35,
-            24, 1.3,
-          ],
-          iconRotationAlignment: 'map',
-          iconRotate: ["get", "bearing"],
-          iconAnchor: 'center', // Pivot at the bend
-          // MUST stay true. Tried false (+ a turnSharpness symbolSortKey) to
-          // have MapLibre's own placement engine hide the losing arrow on a
-          // collision instead of stacking both — made every arrow disappear,
-          // not just colliding ones (2026-09-17). Arrow-vs-arrow spacing is
-          // handled below instead, by dropping the weaker corner from the
-          // source entirely (_refreshCornerVisibility's declutter pass) so
-          // there's never two arrow features close enough to collide.
-          iconAllowOverlap: true,
-          iconIgnorePlacement: false,
-          iconPadding: 0,
-        ),
-        filter: [
-          "all",
-          ["to-boolean", ["get", "path"]],
-          ["==", ["get", "style"], "solid"],
-          ["!", ["to-boolean", ["get", "isGreyOverlay"]]],
-          // Set per corner by _refreshCornerVisibility: false when the bend's
-          // path segments are too short on screen for the fixed-size arrow, so
-          // it doesn't float free of the route. (The turn bubble has no such
-          // filter and still shows.)
-          ["to-boolean", ["get", "arrowFits"]],
-        ],
-        // Match the callout's zoom range so its turn arrow remains visible.
-        minzoom: 19.0,
       );
 
       // Moving shine that travels along the active path.

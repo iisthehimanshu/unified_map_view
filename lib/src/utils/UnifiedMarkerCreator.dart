@@ -1327,6 +1327,48 @@ class UnifiedMarkerCreator {
     return byteData!.buffer.asUint8List();
   }
 
+  /// [iconBytes] with a round [count] badge on its top-right corner. The icon
+  /// stays in the middle of the picture, so a centre anchor still lands on it.
+  Future<Uint8List> createCountBadgeIcon({
+    required Uint8List iconBytes,
+    required int count,
+    // The blue of the lift icon (assets/markers/lift.png).
+    Color badgeColor = const Color(0xFF30577D),
+  }) async {
+    final codec = await ui.instantiateImageCodec(iconBytes);
+    final icon = (await codec.getNextFrame()).image;
+    final double edge = max(icon.width, icon.height).toDouble();
+    final double pad = edge * 0.2;
+    final double size = edge + pad * 2;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawImage(icon, Offset((size - icon.width) / 2, (size - icon.height) / 2),
+        Paint()..filterQuality = FilterQuality.high);
+
+    final center = Offset(pad + edge * 0.86, pad + edge * 0.14);
+    final double radius = edge * 0.25;
+    canvas.drawCircle(center, radius + edge * 0.04, Paint()..color = Colors.white);
+    canvas.drawCircle(center, radius, Paint()..color = badgeColor);
+    final label = TextPainter(
+      text: TextSpan(
+        text: '$count',
+        style: TextStyle(
+          fontSize: edge * (count > 9 ? 0.27 : 0.36),
+          height: 1,
+          fontWeight: FontWeight.w700,
+          color: Colors.white,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    label.paint(canvas, center - Offset(label.width / 2, label.height / 2));
+
+    final image = await recorder.endRecording().toImage(size.ceil(), size.ceil());
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  }
+
   Future<Uint8List> createBigCornerArrow({
     Color fillColor = Colors.white,
     Color strokeColor = const Color(0xFF448AFF),
