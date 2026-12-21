@@ -516,6 +516,7 @@ class AnnotationController{
         for (var path in paths) {
           List<MapLocation> segmentPoints = [];
           String? currentColor;
+          int segmentStart = 0;
 
           for (int i = 0; i < path.length; i++) {
             final point = path[i];
@@ -533,7 +534,10 @@ class AnnotationController{
                 floor,
                 segmentPoints,
                 currentColor,
+                headingTo: _headingTo(path, i - 1),
+                isRouteStart: path.first.isSource && segmentStart == 0,
               );
+              segmentStart = i;
               segmentPoints = [];
             }
 
@@ -556,6 +560,8 @@ class AnnotationController{
               segmentPoints,
               currentColor,
               floorChangeCallout: path.last.floorChangeCallout,
+              headingTo: _headingTo(path, path.length - 1),
+              isRouteStart: path.first.isSource && segmentStart == 0,
             );
           }
 
@@ -744,12 +750,30 @@ class AnnotationController{
     );
   }
 
+  /// The place the route leads to from cell [index] of [path]: the next
+  /// named stop at or after it on this floor, else the final destination.
+  String? _headingTo(List<Cell> path, int index) {
+    for (final cell in path.skip(index)) {
+      final stop = cell.stopName?.trim() ?? '';
+      if (cell.pathStop && stop.isNotEmpty) return stop;
+    }
+    for (final floors in _path!.values) {
+      for (final cells in floors.values.expand((paths) => paths)) {
+        for (final cell in cells) {
+          final name = cell.name?.trim() ?? '';
+          if (cell.isDestination && name.isNotEmpty) return name;
+        }
+      }
+    }
+    return null;
+  }
+
   Future<void> _drawSegmentPolyline(
       String bid,
       int floor,
       List<MapLocation> points,
       String color,
-      {String? floorChangeCallout}
+      {String? floorChangeCallout, String? headingTo, bool isRouteStart = false}
       ) async {
     if (points.length < 2) return;
 
@@ -766,6 +790,8 @@ class AnnotationController{
         "fillOpacity": 1.0,
         'style': "solid",
         if (floorChangeCallout != null) 'floorChangeCallout': floorChangeCallout,
+        if (headingTo != null) 'headingTo': headingTo,
+        if (isRouteStart) 'isRouteStart': true,
       },
     );
 

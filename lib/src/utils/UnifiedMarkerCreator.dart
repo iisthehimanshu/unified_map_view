@@ -1428,18 +1428,138 @@ class UnifiedMarkerCreator {
     return byteData!.buffer.asUint8List();
   }
 
-  /// [createDirectionArrow] in the middle of a strip [gapRatio] times as long
-  /// as it is tall, for repeating along a line as its pattern.
-  Future<Uint8List> createDirectionArrowStrip({
-    double size = 64.0,
-    double gapRatio = 4.0,
-  }) async {
-    final codec = await ui.instantiateImageCodec(await createDirectionArrow(size: size));
-    final arrow = (await codec.getNextFrame()).image;
+  /// One white dot, a little longer than wide, and the gap to the next:
+  /// repeated along the route as its pattern. As tall as the route is wide.
+  Future<Uint8List> createRouteDotStrip({double size = 64.0}) async {
     final recorder = ui.PictureRecorder();
-    final width = size * gapRatio;
-    Canvas(recorder).drawImage(arrow, Offset((width - size) / 2, 0), Paint());
+    final width = size * 2;
+    Canvas(recorder).drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(
+          center: Offset(width / 2, size / 2),
+          width: size * 0.55,
+          height: size * 0.38,
+        ),
+        Radius.circular(size * 0.19),
+      ),
+      Paint()..color = Colors.white,
+    );
     final image = await recorder.endRecording().toImage(width.ceil(), size.ceil());
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  }
+
+  /// Image pixels per logical pixel of [createSignBoard]: show it at 1 / this.
+  static const double signBoardRatio = 3.0;
+
+  /// A wayfinding sign on a pole that stands on the image's bottom centre: a
+  /// blue board with an orange edge, [text] and an orange arrow turned
+  /// [arrowDegrees] clockwise from straight ahead (or [icon] in its place).
+  /// [header] adds a pale row above it, like "You are here". With [arrived]
+  /// it is the destination's green board with a tick. The pole ends
+  /// [clearance] above the image's bottom, clear of a marker standing there.
+  Future<Uint8List> createSignBoard({
+    required String text,
+    double arrowDegrees = 0,
+    IconData? icon,
+    String? header,
+    bool arrived = false,
+    double clearance = 0,
+  }) async {
+    const white = Color(0xFFFFFFFF);
+    const orange = Color(0xFFF59A0B);
+    const poleHeight = 26.0, iconSize = 16.0, gap = 5.0, padH = 7.0, padV = 4.0;
+    final edge = arrived ? 0.0 : 2.5;
+    const rim = 1.5;
+
+    TextPainter label(String value, Color color) => TextPainter(
+          text: TextSpan(
+            text: value,
+            style: TextStyle(
+              fontSize: 13,
+              height: 1.15,
+              fontWeight: FontWeight.w700,
+              color: color,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+          maxLines: 2,
+          ellipsis: '…',
+        )..layout(maxWidth: 130);
+
+    final name = label(text, white);
+    final head = header == null ? null : label(header, const Color(0xFFF2F6FF));
+    // A wrapped name's own width, not the width it was wrapped at.
+    double widthOf(TextPainter? t) =>
+        t == null ? 0 : t.computeLineMetrics().fold(0.0, (w, l) => max(w, l.width));
+    final inner = max(widthOf(name), widthOf(head)) + iconSize + gap + padH * 2;
+    final nameH = max(name.height, iconSize) + padV * 2;
+    final headH = head == null ? 0.0 : max(head.height, iconSize) + padV * 2;
+    final boardW = inner + (edge + rim) * 2;
+    final boardH = nameH + headH + (edge + rim) * 2;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(signBoardRatio);
+    // The pole.
+    final pole = Rect.fromLTWH(boardW / 2 - 1.25, boardH - 1, 2.5, poleHeight + 1);
+    canvas.drawRect(pole, Paint()..color = const Color(0xFF6B7280));
+    canvas.drawRect(pole.deflate(0.5), Paint()..color = const Color(0xFFE5E7EB));
+    // White rim, orange edge, board.
+    void box(double inset, double radius, Color color) => canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromLTWH(0, 0, boardW, boardH).deflate(inset), Radius.circular(radius)),
+        Paint()..color = color);
+    box(0, 6, white);
+    if (!arrived) box(rim, 5, orange);
+    box(rim + edge, 3, arrived ? const Color(0xFF16A34A) : const Color(0xFF0B3FA8));
+
+    final left = rim + edge;
+    if (head != null) {
+      canvas.drawRRect(
+        RRect.fromRectAndCorners(Rect.fromLTWH(left, left, inner, headH),
+            topLeft: const Radius.circular(3), topRight: const Radius.circular(3)),
+        Paint()..color = const Color(0xFF8FB0EC),
+      );
+      canvas.drawCircle(Offset(left + padH + iconSize / 2, left + headH / 2), 4, Paint()..color = white);
+      head.paint(canvas, Offset(left + padH + iconSize + gap, left + (headH - head.height) / 2));
+    }
+
+    final glyph = Offset(left + padH + iconSize / 2, left + headH + nameH / 2);
+    if (icon != null) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: String.fromCharCode(icon.codePoint),
+          style: TextStyle(
+              fontSize: iconSize, fontFamily: icon.fontFamily, package: icon.fontPackage, color: orange),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      painter.paint(canvas, glyph - Offset(painter.width / 2, painter.height / 2));
+    } else {
+      final stroke = Paint()
+        ..color = arrived ? white : orange
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      canvas.save();
+      canvas.translate(glyph.dx, glyph.dy);
+      if (arrived) {
+        canvas.drawPath(Path()..moveTo(-5.5, 0.5)..lineTo(-1.5, 4.5)..lineTo(6, -4.5), stroke);
+      } else {
+        canvas.rotate(arrowDegrees * pi / 180);
+        canvas.drawPath(
+            Path()
+              ..moveTo(0, 6)..lineTo(0, -6)
+              ..moveTo(-4.5, -1.5)..lineTo(0, -6)..lineTo(4.5, -1.5),
+            stroke);
+      }
+      canvas.restore();
+    }
+    name.paint(canvas, Offset(left + padH + iconSize + gap, left + headH + (nameH - name.height) / 2));
+
+    final image = await recorder.endRecording().toImage(
+        (boardW * signBoardRatio).ceil(), ((boardH + poleHeight + clearance) * signBoardRatio).ceil());
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
     return data!.buffer.asUint8List();
   }

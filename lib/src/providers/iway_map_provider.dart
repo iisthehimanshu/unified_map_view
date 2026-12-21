@@ -154,7 +154,7 @@ class IwayMapProvider extends BaseMapProvider {
       'packages/unified_map_view/assets/markers/room_dot.png';
 
   /// Map image id for the path direction arrow.
-  static const String _kPathArrowImageId = '__path_arrow__';
+  static const String _kPathDotsImageId = '__path_dots__';
 
   /// Marker ids for which icon/text overlap is temporarily forced on. These
   /// markers are routed into a dedicated always-visible layer (and excluded
@@ -239,6 +239,10 @@ class IwayMapProvider extends BaseMapProvider {
   List<Map<String, dynamic>> _allCornerFeatures = [];
   List<Map<String, dynamic>> _floorChangeFeatures = [];
   List<Map<String, dynamic>> _visibleCornerFeatures = [];
+
+  /// The "You are here" sign at the route's start, until the user moves.
+  Map<String, dynamic>? _startSignFeature;
+  bool _startSignShown = false;
   final Map<String, List<MapLocation>> _cornerRoutes = {};
   String? _visibleTurnKey;
   MapLocation? _navigationPosition;
@@ -262,7 +266,7 @@ class IwayMapProvider extends BaseMapProvider {
   final String _pathSolidLayerId = 'path-solid-polyline-layer';
   final String _pathOutlineLayerId = 'path-solid-outline-polyline-layer';
   final String _pathDashedLayerId = 'path-dashed-polyline-layer';
-  final String _pathArrowLayerId = 'path-arrow-layer';
+  final String _pathDotsLayerId = 'path-dots-layer';
   final String _polylineLayerId = 'normal-polyline-layer';
   final String _greyOverlayLayerId = 'grey-overlay-polyline-layer';
 
@@ -302,7 +306,7 @@ class IwayMapProvider extends BaseMapProvider {
     _extrudedSectionPolygonLayerId: MapLayer.extrusions,
     // polylines
     _pathSolidLayerId: MapLayer.routeLine,
-    _pathArrowLayerId: MapLayer.routeLine,
+    _pathDotsLayerId: MapLayer.routeLine,
     _pathOutlineLayerId: MapLayer.routeLine,
     _pathDashedLayerId: MapLayer.routeLine,
     _greyOverlayLayerId: MapLayer.routeTraveled,
@@ -939,7 +943,7 @@ class IwayMapProvider extends BaseMapProvider {
               // re-registers them) instead of taking the "route unchanged" skip.
               _cornerFeaturesSignature = null;
               // Registered path arrow is wiped too.
-              await _loadPathArrowImage(_controller!);
+              await _loadPathDotsImage(_controller!);
               // Same for the shared label-less icons. The baked bytes in
               // _bakedIconCache stay valid — only the addImage() registration
               // is gone — so the rebake pass below is upload-only.
@@ -1117,7 +1121,9 @@ class IwayMapProvider extends BaseMapProvider {
           onCameraIdle: () async {
             if (_controller != null) {
               try {
-                if (_allCornerFeatures.isNotEmpty || _floorChangeFeatures.isNotEmpty) {
+                if (_allCornerFeatures.isNotEmpty ||
+                    _floorChangeFeatures.isNotEmpty ||
+                    _startSignFeature != null) {
                   _refreshCornerVisibility(_controller!);
                 }
                 // The puck glide defers its source pushes while the camera moves
@@ -2683,6 +2689,7 @@ class IwayMapProvider extends BaseMapProvider {
               if (marker.isExhibitorLogo && _hasUsableIcon(marker))
                 'logoScale': _exhibitorLogoScale(marker),
               'customRendering':marker.customRendering,
+              if (_isDestinationSign(marker)) 'signBoard': true,
               'hasFlatLabel': _hasFlatRoomLabel(marker),
               // POI markers bake a separate '<id>-selected' highlight image; this
               // flag tells the selected-marker layer to use it.
@@ -4243,7 +4250,7 @@ class IwayMapProvider extends BaseMapProvider {
     _polylineLayerId,
     _pathOutlineLayerId,
     _pathSolidLayerId,
-    _pathArrowLayerId,
+    _pathDotsLayerId,
     _pathDashedLayerId,
     _greyOverlayLayerId,
     _pathShineLayerId,
@@ -4761,6 +4768,17 @@ class IwayMapProvider extends BaseMapProvider {
   /// Bumped by every [_updatePolylineSource] call; see the corner pass there.
   int _cornerPass = 0;
 
+  static const double _kTurnSignMinZoom = 18;
+
+  /// The route's end, drawn as its green sign.
+  static bool _isDestinationSign(GeoJsonMarker marker) =>
+      marker.iconName == 'Destination' && (marker.title ?? '').trim().isNotEmpty;
+
+  /// The route is asked for in the SDK's `#448AFF`; this map draws it in the
+  /// stronger blue its dark edge and white dots are designed around.
+  static String _routeBlue(String hex) =>
+      hex.toUpperCase() == '#448AFF' ? '#1688FF' : hex;
+
   Future<void> _updatePolylineSource(IwayMapController controller) async {
     if (!_isPolylineLayersEnabled) {
       print("Polyline layers not enabled yet");
@@ -4783,7 +4801,7 @@ class IwayMapProvider extends BaseMapProvider {
           'id': line.id,
           'type': 'default',
           'isSelected': false,
-          'lineColor': _shadeHex(line.properties?['fillColor'] ?? '#000000'),
+          'lineColor': _shadeHex(_routeBlue(line.properties?['fillColor'] ?? '#000000')),
           'lineOpacity': line.properties?['fillOpacity'] ?? 1.0,
           'lineWidth': line.properties?['width']?.toDouble() ?? 4.0,
           'path': line.properties?['path'] ??
@@ -4830,6 +4848,7 @@ class IwayMapProvider extends BaseMapProvider {
     final cornerFeatures = <Map<String, dynamic>>[];
     final floorChangeFeatures = <Map<String, dynamic>>[];
     final cornerRoutes = <String, List<MapLocation>>{};
+    Map<String, dynamic>? startSign;
     // A copy, not `_lines` itself: the loop awaits icon bakes, and a polyline
     // added or removed meanwhile threw "Concurrent modification during
     // iteration" out of whichever caller was mid-loop. removePolyline does not
@@ -4845,7 +4864,8 @@ class IwayMapProvider extends BaseMapProvider {
           floorChangeLabel is String && floorChangeLabel.isNotEmpty &&
           line.points.isNotEmpty) {
         final end = line.points.last;
-        final bubbleIconId = await _ensureTurnBubbleImage(controller, floorChangeLabel);
+        final bubbleIconId = await _ensureSignBoardImage(
+            controller, floorChangeLabel, icon: _floorChangeIcon(floorChangeLabel));
         floorChangeFeatures.add({
           'type': 'Feature',
           'geometry': {
@@ -4862,6 +4882,27 @@ class IwayMapProvider extends BaseMapProvider {
         });
       }
 
+      final String? headingTo = line.properties?['headingTo'];
+      if (isPath && style == "solid" && !isGreyOverlay && headingTo != null &&
+          line.properties?['isRouteStart'] == true && line.points.isNotEmpty) {
+        final start = line.points.first;
+        startSign = {
+          'type': 'Feature',
+          'geometry': {
+            'type': 'Point',
+            'coordinates': [start.longitude, start.latitude],
+          },
+          'properties': {
+            'path': true,
+            'style': 'solid',
+            'turnSharpness': 360.0,
+            'turnBubbleIcon': await _ensureSignBoardImage(
+                controller, headingTo, header: 'You are here', clearance: 14),
+            'showTurnBubble': true,
+          },
+        };
+      }
+
       if (isPath && style == "solid" && !isGreyOverlay && line.points.length >= 3) {
         cornerRoutes[line.id] = line.points;
         // Detect significant corners (bends)
@@ -4873,10 +4914,11 @@ class IwayMapProvider extends BaseMapProvider {
           if (diff > 180) diff -= 360;
           if (diff < -180) diff += 360;
 
-          // Threshold for a "bend"
-          if (diff.abs() > 20) {
-            final String turnLabel = _turnLabel(diff);
-            final String bubbleIconId = await _ensureTurnBubbleImage(controller, turnLabel);
+          // Only real turns get a sign; the path's slight bends don't.
+          if (diff.abs() > 35) {
+            final String bubbleIconId = await _ensureSignBoardImage(
+                controller, headingTo ?? _turnLabel(diff),
+                arrowDegrees: _signArrowDegrees(diff));
 
             cornerFeatures.add({
               'type': 'Feature',
@@ -4904,11 +4946,25 @@ class IwayMapProvider extends BaseMapProvider {
     if (pass != _cornerPass) return;
     _allCornerFeatures = cornerFeatures;
     _floorChangeFeatures = floorChangeFeatures;
+    _startSignFeature = startSign;
     _cornerRoutes..clear()..addAll(cornerRoutes);
     _visibleTurnKey = null;
     _navigationPosition = null;
     _cornerFeaturesSignature = routeSignature;
     await _refreshCornerVisibility(controller);
+  }
+
+  /// A turn's arrow on its sign, in steps of 45 degrees from straight ahead.
+  static double _signArrowDegrees(double diffDeg) {
+    final step = (diffDeg.abs() / 45).round().clamp(1, 4) * 45.0;
+    return diffDeg > 0 ? step : -step;
+  }
+
+  static IconData _floorChangeIcon(String callout) {
+    final c = callout.toLowerCase();
+    if (c.contains('escalator')) return Icons.escalator;
+    if (c.contains('stair')) return Icons.stairs;
+    return Icons.elevator;
   }
 
   String _turnLabel(double diffDeg) {
@@ -4978,7 +5034,9 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   Future<void> _refreshCornerVisibility(IwayMapController controller) async {
-    if (_allCornerFeatures.isEmpty && _floorChangeFeatures.isEmpty) {
+    final start = _navigationPosition == null ? _startSignFeature : null;
+    _startSignShown = start != null;
+    if (_allCornerFeatures.isEmpty && _floorChangeFeatures.isEmpty && start == null) {
       await controller.setGeoJsonSource(_pathCornerSourceId, {
         "type": "FeatureCollection",
         "features": [],
@@ -4990,13 +5048,13 @@ class IwayMapProvider extends BaseMapProvider {
     final zoom = cameraPos?.zoom ?? 16.0;
     final lat = cameraPos?.target.latitude ?? 0.0;
 
-    // Below this zoom, hide turn bubbles entirely — even the
-    // sharpest turn shouldn't survive once the view is zoomed out this far.
-    const double hardCutoffZoom = 19;
+    // Below this zoom only the start keeps its sign: the turns' would
+    // cover the route once the view is zoomed out this far.
+    const double hardCutoffZoom = _kTurnSignMinZoom;
     if (zoom < hardCutoffZoom) {
       await controller.setGeoJsonSource(_pathCornerSourceId, {
         "type": "FeatureCollection",
-        "features": [],
+        "features": [if (start != null) start],
       });
       return;
     }
@@ -5005,7 +5063,7 @@ class IwayMapProvider extends BaseMapProvider {
 
     // Two corners need at least this much room between them, in screen
     // pixels, for their callouts not to overlap.
-    const double pixelThreshold = 80.0;
+    const double pixelThreshold = 140.0;
     final double meterThreshold = pixelThreshold * metersPerPixel;
 
     // Reserve the actual next turn before decluttering nearby corners.
@@ -5019,12 +5077,34 @@ class IwayMapProvider extends BaseMapProvider {
             .compareTo(a['properties']['turnSharpness'] as double);
       });
 
+    // Turns already walked past lose their signs.
+    bool isAhead(Map<String, dynamic> feature) {
+      if (_navigationPosition == null) return true;
+      if (upcoming == null) return false;
+      return feature['properties']['routeId'] != upcoming['properties']['routeId'] ||
+          (feature['properties']['routeIndex'] as int) >=
+              (upcoming['properties']['routeIndex'] as int);
+    }
+
+    // The destination and floor changes have signs of their own to keep clear of.
+    final taken = <Map<String, dynamic>>[
+      if (start != null) start,
+      ..._floorChangeFeatures,
+      for (final marker in _symbols)
+        if (_isDestinationSign(marker))
+          {
+            'geometry': {
+              'coordinates': [marker.position.longitude, marker.position.latitude],
+            },
+          },
+    ];
     final kept = <Map<String, dynamic>>[];
     for (final feature in sorted) {
+      if (!isAhead(feature)) continue;
       final coords = feature['geometry']['coordinates'] as List;
       final point = MapLocation(latitude: coords[1], longitude: coords[0]);
       bool tooClose = false;
-      for (final k in kept) {
+      for (final k in [...taken, ...kept]) {
         final kCoords = k['geometry']['coordinates'] as List;
         final kPoint = MapLocation(latitude: kCoords[1], longitude: kCoords[0]);
         if (_haversineMeters(point, kPoint) < meterThreshold) {
@@ -5039,12 +5119,12 @@ class IwayMapProvider extends BaseMapProvider {
 
     _visibleCornerFeatures = kept;
     for (final feature in kept) {
-      feature['properties']['showTurnBubble'] = identical(feature, upcoming);
+      feature['properties']['showTurnBubble'] = true;
     }
     _visibleTurnKey = _turnKey(upcoming);
     await controller.setGeoJsonSource(_pathCornerSourceId, {
       "type": "FeatureCollection",
-      "features": [...kept, ..._floorChangeFeatures],
+      "features": [if (start != null) start, ...kept, ..._floorChangeFeatures],
     });
   }
 
@@ -5096,9 +5176,9 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   Future<void> _refreshUpcomingTurn(IwayMapController controller) async {
-    if (_allCornerFeatures.isEmpty && _floorChangeFeatures.isEmpty) return;
+    if (_allCornerFeatures.isEmpty && _floorChangeFeatures.isEmpty && !_startSignShown) return;
     final nextKey = _turnKey(_upcomingTurnFeature());
-    if (nextKey != _visibleTurnKey) await _refreshCornerVisibility(controller);
+    if (nextKey != _visibleTurnKey || _startSignShown) await _refreshCornerVisibility(controller);
   }
 
   Future<Uint8List> _createShineIconBytes() async {
@@ -5242,67 +5322,27 @@ class IwayMapProvider extends BaseMapProvider {
   /// on style reload, which wipes addImage()). Avoids re-decoding shared assets.
   final Set<String> _registeredDotImageIds = {};
 
-  final Map<String, String> _registeredTurnBubbleIds = {};
+  final Map<String, String> _registeredSignBoardIds = {};
 
-  Future<String> _ensureTurnBubbleImage(
-      IwayMapController controller, String label) async {
-    if (_registeredTurnBubbleIds.containsKey(label)) {
-      return _registeredTurnBubbleIds[label]!;
-    }
-    final bytes = await _createTurnBubbleBytes(label);
-    final id = 'turn_bubble_${label.hashCode}';
+  /// Registers the route sign for these contents (once) and returns its image id.
+  Future<String> _ensureSignBoardImage(
+    IwayMapController controller,
+    String text, {
+    double arrowDegrees = 0,
+    IconData? icon,
+    String? header,
+    double clearance = 0,
+  }) async {
+    final key = '$text|$arrowDegrees|${icon?.codePoint}|$header|$clearance';
+    final known = _registeredSignBoardIds[key];
+    if (known != null) return known;
+    final bytes = await creator.createSignBoard(
+        text: text, arrowDegrees: arrowDegrees, icon: icon, header: header,
+        clearance: clearance);
+    final id = 'route_sign_$key';
     await _addImageSafe(controller, id, bytes);
-    _registeredTurnBubbleIds[label] = id;
+    _registeredSignBoardIds[key] = id;
     return id;
-  }
-
-  Future<Uint8List> _createTurnBubbleBytes(String label) async {
-    const double ratio = 2.0;
-    final textPainter = TextPainter(
-      text: TextSpan(
-        text: label,
-        style: TextStyle(
-          fontSize: 14 * ratio,
-          fontWeight: FontWeight.w600,
-          color: Colors.white,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-
-    const paddingH = 16.0, paddingV = 10.0, tailH = 10.0;
-    final w = textPainter.width + paddingH * 2 * ratio;
-    final bubbleH = textPainter.height + paddingV * 2 * ratio;
-    final h = bubbleH + tailH * ratio;
-
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-
-    final bubbleRect = Rect.fromLTWH(0, 0, w, bubbleH);
-    final rrect = RRect.fromRectAndRadius(bubbleRect, Radius.circular(10 * ratio));
-
-    canvas.drawRRect(
-      rrect.shift(Offset(0, 2 * ratio)),
-      Paint()
-        ..color = const Color(0x33000000)
-        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * ratio),
-    );
-
-    final bgPaint = Paint()..color = const Color(0xFF1A73E8);
-    canvas.drawRRect(rrect, bgPaint);
-
-    final tailPath = Path()
-      ..moveTo(w / 2 - 6 * ratio, bubbleH - 1)
-      ..lineTo(w / 2 + 6 * ratio, bubbleH - 1)
-      ..lineTo(w / 2, h)
-      ..close();
-    canvas.drawPath(tailPath, bgPaint);
-
-    textPainter.paint(canvas, Offset(paddingH * ratio, paddingV * ratio));
-
-    final img = await recorder.endRecording().toImage(w.ceil(), h.ceil());
-    final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
-    return byteData!.buffer.asUint8List();
   }
 
   /// Longest-edge cap (px) an animal photo is downscaled to before its icon
@@ -5843,13 +5883,13 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  /// Registers the path direction arrow images.
-  Future<void> _loadPathArrowImage(IwayMapController controller) async {
+  /// Registers the dots that move along the route.
+  Future<void> _loadPathDotsImage(IwayMapController controller) async {
     try {
-      final bytes = await creator.createDirectionArrowStrip();
-      await _addImageSafe(controller, _kPathArrowImageId, bytes);
+      final bytes = await creator.createRouteDotStrip();
+      await _addImageSafe(controller, _kPathDotsImageId, bytes);
     } catch (e) {
-      print("_loadPathArrowImage $e");
+      print("_loadPathDotsImage $e");
     }
   }
 
@@ -6069,6 +6109,19 @@ class IwayMapProvider extends BaseMapProvider {
               main: logo.icon,
               smallIconId: marker.id,
               anchor: logo.anchor,
+            ),
+          );
+          return true;
+        }
+        if (_isDestinationSign(marker)) {
+          await _registerBakedIcon(
+            controller,
+            marker,
+            _BakedMarkerIcon(
+              main: await creator.createSignBoard(
+                  text: marker.title!.trim(), arrived: true),
+              smallIconId: marker.id,
+              anchor: const Offset(0.5, 1.0),
             ),
           );
           return true;
@@ -7076,7 +7129,14 @@ class IwayMapProvider extends BaseMapProvider {
           iconImage: ["get", "icon"],
           // Same standalone-pin class as the user and selected markers, so it
           // keeps the same visual weight as those.
-          iconSize: 1.5 * _kIconScale,
+          iconSize: [
+            "case",
+            ["has", "signBoard"],
+            1 / UnifiedMarkerCreator.signBoardRatio,
+            1.5 * _kIconScale,
+          ],
+          // A sign stands on its pole; the pins are centred.
+          iconAnchor: ["case", ["has", "signBoard"], "bottom", "center"],
           iconAllowOverlap: true,
           textAllowOverlap: false,
           // Fades under the boundary patch like the other venue markers;
@@ -7182,7 +7242,12 @@ class IwayMapProvider extends BaseMapProvider {
             [
               "case",
               ["to-boolean", ["get", "customRendering"]],
-              1.0 * _kAnimalWebIconScale,
+              [
+                "case",
+                ["has", "signBoard"],
+                1 / UnifiedMarkerCreator.signBoardRatio,
+                1.0 * _kAnimalWebIconScale,
+              ],
               _kSelectedMarkerIconSize * _kIconScale,
             ],
             ["get", "iconScaleFactor"],
@@ -8282,10 +8347,14 @@ class IwayMapProvider extends BaseMapProvider {
         _layerProps(_pathOutlineLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathOutlineLayerId),
           lineHideBehindWalls: true,
-          lineColor: "#FFFFFF",        // white outline
-          lineWidth: 14,  // will be wider via lineGapWidth trick
+          lineColor: "#0B1B3A", // a thin dark edge around the blue
+          lineWidth: const ["+", ["get", "lineWidth"], 5],
           lineOpacity: op(const ["get", "lineOpacity"]),
-          // lineGapWidth: ["get", "lineWidth"], // ← key: pushes the outline outward
+          lineCap: "round",
+          lineJoin: "round",
+          // The area around the route stays bright, the rest of the map dims.
+          lineSpotlightRadius: 6,
+          lineSpotlightOpacity: 0.45,
         )),
         filter: [
           "all",
@@ -8305,8 +8374,10 @@ class IwayMapProvider extends BaseMapProvider {
           visibility: _visibility(_pathSolidLayerId),
           lineHideBehindWalls: true,
           lineColor: ["get", "lineColor"],
-          lineWidth: ["get", "lineWidth"],
+          lineWidth: const ["+", ["get", "lineWidth"], 2],
           lineOpacity: op(const ["get", "lineOpacity"]),
+          lineCap: "round",
+          lineJoin: "round",
         )),
         filter: [
           "all",
@@ -8318,20 +8389,17 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
-      // Small arrows repeated along the route: an image with one arrow and the
-      // gap to the next, drawn as part of the line so walls hide both alike.
+      // White dots moving along the route toward the destination: an image of
+      // one dot and the gap to the next, drawn as part of the line so walls
+      // hide both alike.
       await controller.addLineLayer(
         _polylineSourceId,
-        _pathArrowLayerId,
-        _layerProps(_pathArrowLayerId, (op) => LineLayerProperties(
-          visibility: _visibility(_pathArrowLayerId),
-          linePattern: _kPathArrowImageId,
-          lineWidth: const [
-            "interpolate", ["linear"], ["zoom"],
-            0, 12.8,
-            10, 19.2,
-            18, 25.6,
-          ],
+        _pathDotsLayerId,
+        _layerProps(_pathDotsLayerId, (op) => LineLayerProperties(
+          visibility: _visibility(_pathDotsLayerId),
+          linePattern: _kPathDotsImageId,
+          linePatternSpeed: 1.1,
+          lineWidth: const ["+", ["get", "lineWidth"], 2],
           lineOpacity: op(const ["get", "lineOpacity"]),
           lineHideBehindWalls: true,
         )),
@@ -8390,7 +8458,7 @@ class IwayMapProvider extends BaseMapProvider {
           visibility: _visibility(_greyOverlayLayerId),
           lineHideBehindWalls: true,
           lineColor: ["get", "lineColor"],
-          lineWidth: ["get", "lineWidth"],
+          lineWidth: const ["+", ["get", "lineWidth"], 1],
           lineOpacity: op(const ["get", "lineOpacity"]),
           lineCap: "round",
           lineJoin: "round",
@@ -8418,12 +8486,11 @@ class IwayMapProvider extends BaseMapProvider {
     await _addSymbolLayerSafe(controller,
       _pathCornerSourceId,
       _turnBubbleLayerId,
-      const SymbolLayerProperties(
-        symbolSortKey: ["*", ["get", "turnSharpness"], -1],
-        iconImage: ["get", "turnBubbleIcon"],
+      SymbolLayerProperties(
+        symbolSortKey: const ["*", ["get", "turnSharpness"], -1],
+        iconImage: const ["get", "turnBubbleIcon"],
         iconAnchor: "bottom",
-        iconSize: 0.5,
-        iconOffset: [0, -8],
+        iconSize: 1 / UnifiedMarkerCreator.signBoardRatio,
         iconAllowOverlap: true,
         iconIgnorePlacement: true,
         iconPadding: 8,
@@ -8438,7 +8505,6 @@ class IwayMapProvider extends BaseMapProvider {
           ["to-boolean", ["get", "showFloorChangeBubble"]],
         ],
       ],
-      minzoom: 19.0,
     );
   }
 
