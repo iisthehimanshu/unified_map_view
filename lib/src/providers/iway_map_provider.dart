@@ -20,6 +20,7 @@ import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/geoJson/predefined_markers.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
+import '../utils/section_tint.dart';
 import '../enums/Theme.dart';
 import '../VenueManager/VenueData.dart';
 import 'base_map_provider.dart';
@@ -195,6 +196,10 @@ class IwayMapProvider extends BaseMapProvider {
   final String _patchBelowPolygonLayerId = 'patch-below-polygon-layer';
   final String _patchAbovePolygonLayerId = 'patch-above-polygon-layer';
   final String _sectionPolygonLayerId = 'section-polygon-layer';
+
+  /// The section's colour, lightened, on the floor under its rooms. Seen once
+  /// the solid patch of [_sectionPolygonLayerId] has faded out.
+  final String _sectionTintLayerId = 'section-tint-layer';
   final String _subSectionPolygonLayerId = 'subSection-polygon-layer';
   final String _extrudedPolygonLayerId = 'extruded-polygon-layer';
   /// 3D rooms inside a section: their own layer so they can hide while the
@@ -3488,6 +3493,21 @@ class IwayMapProvider extends BaseMapProvider {
       final lng = room.points.map((p) => p.longitude).reduce((a, b) => a + b) / room.points.length;
       return sectionPolygons.any((s) => _pointInPolygon(lat, lng, s.points));
     }
+    // The section's own colour, or null when the data gives it none.
+    Color? ownColor(GeoJsonPolygon p) {
+      final hex = p.properties?['fillColor']?.toString() ?? '';
+      if (hex.isEmpty || hex == 'undefined') return null;
+      return RenderingUtilities.hexToColor(hex);
+    }
+    Color? sectionColorOf(GeoJsonPolygon room) {
+      if (sectionPolygons.isEmpty || room.points.isEmpty) return null;
+      final lat = room.points.map((p) => p.latitude).reduce((a, b) => a + b) / room.points.length;
+      final lng = room.points.map((p) => p.longitude).reduce((a, b) => a + b) / room.points.length;
+      for (final s in sectionPolygons) {
+        if (_pointInPolygon(lat, lng, s.points)) return ownColor(s);
+      }
+      return null;
+    }
     _flatLabelledRoomIds
       ..clear()
       ..addAll(roomLabels.keys
@@ -3501,12 +3521,20 @@ class IwayMapProvider extends BaseMapProvider {
       final String? strokeColorHex = polygon.properties?["strokeColor"];
       final String? fillColorSecondaryHex=polygon.properties?["fillColorSecondary"];
 
-      final Color fillColor = (fillColorHex != null &&
+      final Color dataFillColor = (fillColorHex != null &&
           fillColorHex != "undefined" &&
           fillColorHex.isNotEmpty)
           ? RenderingUtilities.hexToColor(fillColorHex)
           : RenderingUtilities.polygonColorMap[type]?["fillColor"] ??
           Colors.white;
+
+      final Color? sectionColor =
+          SectionTint.tintsRoom(type) ? sectionColorOf(polygon) : null;
+      final Color fillColor = sectionColor == null
+          ? dataFillColor
+          : SectionTint.room(sectionColor).withValues(alpha: dataFillColor.a);
+      final Color? floorTint =
+          type == 'section' || type == 'sub section' ? ownColor(polygon) : null;
 
       final Color strokeColor = (strokeColorHex != null &&
           strokeColorHex != "undefined" &&
@@ -3565,6 +3593,9 @@ class IwayMapProvider extends BaseMapProvider {
           'fillColorSecondary':
           '#${RenderingUtilities.colorToMapplsHex(_shade(fillColorSecondary))}',
           'fillOpacity': fillColor.a,
+          if (floorTint != null)
+            'tintColor':
+                '#${RenderingUtilities.colorToMapplsHex(_shade(SectionTint.floor(floorTint)))}',
           'isSelected': selectPolygonIds?.contains(polygon.id) ?? false,
           if (roomLabels[polygon.id] != null) 'label': roomLabels[polygon.id],
           if (sectionLabels[polygon.id] != null) 'patchLabel': sectionLabels[polygon.id],
@@ -6501,6 +6532,25 @@ class IwayMapProvider extends BaseMapProvider {
         fillOutlineColor: ["get", "fillColor"],
       );
 
+  /// Full property set for the section tint. It comes in while the solid patch
+  /// above it is still opaque, so zoomed out nothing changes and the patch
+  /// fades straight into its own light shade.
+  FillLayerProperties _sectionTintProps(_OpacityResolver op) {
+    final window = _sectionHideWindow();
+    return FillLayerProperties(
+      visibility: _visibility(_sectionTintLayerId),
+      fillColor: ["get", "tintColor"],
+      fillOpacity: window == null
+          ? op(1.0)
+          : [
+              "interpolate", ["linear"], ["zoom"],
+              window.$1 - 0.5, 0.0,
+              window.$1, op(1.0),
+            ],
+      fillOutlineColor: ["get", "tintColor"],
+    );
+  }
+
   /// Full property set for the boundary / venue-name marker layer.
   ///
   /// Shared by [enableMarkerLayers] and by [_refreshPatchAboveOpacity], which
@@ -7921,6 +7971,16 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
       );
 
+      // SECTION TINT — on the floor, directly under the rooms.
+      await controller.addFillLayer(
+        _polygonSourceId,
+        _sectionTintLayerId,
+        _layerProps(_sectionTintLayerId, _sectionTintProps),
+        filter: ["has", "tintColor"],
+        enableInteraction: false,
+        belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
+      );
+
       /// 8️⃣ PATCH ABOVE (zoom < 14 → top-most)
       await controller.addFillLayer(
         _polygonSourceId,
@@ -8061,6 +8121,10 @@ class IwayMapProvider extends BaseMapProvider {
                 _fadeRamp(op, () => _sectionRamp(fadeOutZoom, op(1.0))),
                 visibility: _visibility(_sectionPolygonLayerId),
               )),
+    );
+    await controller.setLayerProperties(
+      _sectionTintLayerId,
+      _layerProps(_sectionTintLayerId, _sectionTintProps),
     );
     await controller.removeLayer(_sectionMarkerLayerId);
     await controller.addSymbolLayer(
