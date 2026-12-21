@@ -2722,11 +2722,6 @@ class IwayMapProvider extends BaseMapProvider {
               // the priority term already outranks this bias.
               'sortBias': index / biasDenominator * 0.5,
               if(entryDirection != null)'bearing':entryDirection,
-              // Bumped on every push, including retries that repeat otherwise
-              // identical data (see the self-heal comment below) — without
-              // this, a byte-identical resend risks being deduplicated by the
-              // native GeoJsonSource before it ever reaches layout.
-              '_rev': DateTime.now().microsecondsSinceEpoch,
             }
           };
         }).toList();
@@ -2761,7 +2756,7 @@ class IwayMapProvider extends BaseMapProvider {
       // clears and is guaranteed to force a real relayout.
       //
       // Rebuilt from scratch each tick (not a resend of the features pushed
-      // above) rather than just bumping '_rev' on stale features:
+      // above), and free when nothing changed: the map skips identical data:
       // animal markers push their paw-dot placeholder immediately and load
       // the real photo icon asynchronously afterwards (registration is a
       // network fetch + decode + addImage, which can itself outlast
