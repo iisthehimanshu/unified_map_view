@@ -1,0 +1,4 @@
+dependency_overrides:
+  # Local checkout until its line-hide-behind-walls is on GitHub.
+  iway_indoor_map:
+    path: ../iway_indoor_map

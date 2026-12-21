@@ -1427,4 +1427,20 @@ class UnifiedMarkerCreator {
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
     return byteData!.buffer.asUint8List();
   }
+
+  /// [createDirectionArrow] in the middle of a strip [gapRatio] times as long
+  /// as it is tall, for repeating along a line as its pattern.
+  Future<Uint8List> createDirectionArrowStrip({
+    double size = 64.0,
+    double gapRatio = 4.0,
+  }) async {
+    final codec = await ui.instantiateImageCodec(await createDirectionArrow(size: size));
+    final arrow = (await codec.getNextFrame()).image;
+    final recorder = ui.PictureRecorder();
+    final width = size * gapRatio;
+    Canvas(recorder).drawImage(arrow, Offset((width - size) / 2, 0), Paint());
+    final image = await recorder.endRecording().toImage(width.ceil(), size.ceil());
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    return data!.buffer.asUint8List();
+  }
 }

@@ -230,19 +230,6 @@ class IwayMapProvider extends BaseMapProvider {
 
   final String _polylineSourceId = 'polylines-source';
 
-  /// Point features for the small direction arrows along the route. MapLibre
-  /// repeats them along the line itself (`symbol-placement: line`), which the
-  /// iway renderer does not support — it drew one unrotated arrow at each
-  /// line's middle vertex. So the points are laid out here instead, at
-  /// MapLibre's spacing for the current zoom, each rotated along its segment
-  /// (see [_refreshPathArrows]).
-  final String _pathArrowPointSourceId = 'path-arrow-points-source';
-
-  /// Solid, non-grey route lines the small arrows are laid along.
-  List<List<MapLocation>> _arrowRoutes = const [];
-
-  /// Zoom the arrow points were last laid out for.
-  double? _arrowsBuiltZoom;
   final String _pathCornerSourceId = 'path-corners-source';
   final String _pathShineSourceId = 'path-shine-source';
   final String _pathShineLayerId = 'path-shine-layer';
@@ -315,6 +302,7 @@ class IwayMapProvider extends BaseMapProvider {
     _extrudedSectionPolygonLayerId: MapLayer.extrusions,
     // polylines
     _pathSolidLayerId: MapLayer.routeLine,
+    _pathArrowLayerId: MapLayer.routeLine,
     _pathOutlineLayerId: MapLayer.routeLine,
     _pathDashedLayerId: MapLayer.routeLine,
     _greyOverlayLayerId: MapLayer.routeTraveled,
@@ -1131,9 +1119,6 @@ class IwayMapProvider extends BaseMapProvider {
               try {
                 if (_allCornerFeatures.isNotEmpty || _floorChangeFeatures.isNotEmpty) {
                   _refreshCornerVisibility(_controller!);
-                }
-                if (_arrowRoutes.isNotEmpty) {
-                  unawaited(_refreshPathArrows(_controller!));
                 }
                 // The puck glide defers its source pushes while the camera moves
                 // (see _animateMarkerToPosition). The camera just settled, so land
@@ -4816,17 +4801,6 @@ class IwayMapProvider extends BaseMapProvider {
       },
     );
 
-    // Small direction arrows follow the same solid, non-grey route lines.
-    _arrowRoutes = [
-      for (final line in _lines)
-        if ((line.properties?['path'] ?? line.id.toLowerCase().contains("path")) == true &&
-            line.properties?['style'] == "solid" &&
-            !(line.properties?['isGreyOverlay'] ?? false) &&
-            line.points.length >= 2)
-          [...line.points],
-    ];
-    await _refreshPathArrows(controller, force: true);
-
     // The corner pass below only reads solid, non-grey path lines. Build a
     // cheap signature of exactly those and skip the whole pass (segment walk +
     // per-bend image bakes) when it hasn't changed since the last build — e.g.
@@ -5001,118 +4975,6 @@ class IwayMapProvider extends BaseMapProvider {
       accum += segLengths[i];
     }
     return points.last;
-  }
-
-  /// Lays the small direction arrows out along [_arrowRoutes] for the
-  /// current zoom, as MapLibre's `symbol-placement: line` would: one every
-  /// `symbol-spacing` screen pixels (same zoom stops as the MapLibre
-  /// provider), starting half a spacing in, each rotated along its segment.
-  /// An arrow whose body would hang over a sharp bend is skipped, as MapLibre
-  /// does, so none sits across a corner.
-  ///
-  /// Re-run when the camera settles; skipped when the zoom has barely moved,
-  /// since the spacing is the only thing that depends on it.
-  Future<void> _refreshPathArrows(IwayMapController controller, {bool force = false}) async {
-    if (!_isPolylineLayersEnabled) return;
-    final zoom = controller.cameraPosition?.zoom ?? 18.0;
-    if (!force && _arrowsBuiltZoom != null && (zoom - _arrowsBuiltZoom!).abs() < 0.2) return;
-    _arrowsBuiltZoom = zoom;
-
-    if (_arrowRoutes.isEmpty) {
-      await controller.setGeoJsonSource(_pathArrowPointSourceId,
-          {'type': 'FeatureCollection', 'features': []});
-      return;
-    }
-
-    // symbol-spacing, px — the MapLibre provider's stops.
-    double spacingPx(double z) {
-      const stops = [(0.0, 2.0), (10.0, 10.0), (14.0, 40.0), (19.0, 100.0)];
-      if (z <= stops.first.$1) return stops.first.$2;
-      for (var i = 1; i < stops.length; i++) {
-        if (z <= stops[i].$1) {
-          final (z0, v0) = stops[i - 1];
-          final (z1, v1) = stops[i];
-          return v0 + (v1 - v0) * (z - z0) / (z1 - z0);
-        }
-      }
-      return stops.last.$2;
-    }
-
-    // icon-size at this zoom (the layer's stops) times the 32px sprite.
-    double iconPx(double z) {
-      final s = z <= 0
-          ? 0.4
-          : z <= 10
-              ? 0.4 + 0.2 * z / 10
-              : z <= 18
-                  ? 0.6 + 0.2 * (z - 10) / 8
-                  : 0.8;
-      return 32 * s;
-    }
-
-    final lat0 = _arrowRoutes.first.first.latitude;
-    const metersPerDegLat = 111320.0;
-    final metersPerDegLng = metersPerDegLat * cos(lat0 * pi / 180);
-    // 512px tiles, as MapLibre's zoom.
-    final metersPerPx = 78271.51696 * cos(lat0 * pi / 180) / pow(2, zoom);
-    final spacing = spacingPx(zoom) * metersPerPx;
-    final halfIcon = iconPx(zoom) / 2 * metersPerPx;
-    if (spacing <= 0) return;
-
-    const maxArrows = 3000;
-    final features = <Map<String, dynamic>>[];
-    for (final route in _arrowRoutes) {
-      // Segment lengths (m) and bearings (deg clockwise from north).
-      final n = route.length;
-      final lens = <double>[];
-      final bearings = <double>[];
-      for (var i = 0; i + 1 < n; i++) {
-        final dx = (route[i + 1].longitude - route[i].longitude) * metersPerDegLng;
-        final dy = (route[i + 1].latitude - route[i].latitude) * metersPerDegLat;
-        lens.add(sqrt(dx * dx + dy * dy));
-        bearings.add((atan2(dx, dy) * 180 / pi + 360) % 360);
-      }
-      // Turn angle at an interior vertex (between segments vertex-1 and vertex).
-      double turnAt(int vertex) {
-        if (vertex <= 0 || vertex >= n - 1) return 0;
-        final d = (bearings[vertex] - bearings[vertex - 1]).abs() % 360;
-        return d > 180 ? 360 - d : d;
-      }
-
-      var next = spacing / 2; // distance along the route of the next arrow
-      var walked = 0.0;
-      for (var i = 0; i < lens.length && features.length < maxArrows; i++) {
-        final len = lens[i];
-        if (len <= 0) continue;
-        while (next <= walked + len && features.length < maxArrows) {
-          final along = next - walked;
-          final t = along / len;
-          // Skip an arrow that would overhang a sharp bend at either end.
-          final overStart = along < halfIcon && turnAt(i) > 30;
-          final overEnd = len - along < halfIcon && turnAt(i + 1) > 30;
-          if (!overStart && !overEnd) {
-            final a = route[i], b = route[i + 1];
-            features.add({
-              'type': 'Feature',
-              'geometry': {
-                'type': 'Point',
-                'coordinates': [
-                  a.longitude + (b.longitude - a.longitude) * t,
-                  a.latitude + (b.latitude - a.latitude) * t,
-                ],
-              },
-              // The sprite points east (right): rotate by bearing - 90.
-              'properties': {'bearing': bearings[i] - 90},
-            });
-          }
-          next += spacing;
-        }
-        walked += len;
-      }
-    }
-
-    await controller.setGeoJsonSource(_pathArrowPointSourceId,
-        {'type': 'FeatureCollection', 'features': features});
   }
 
   Future<void> _refreshCornerVisibility(IwayMapController controller) async {
@@ -5984,7 +5846,7 @@ class IwayMapProvider extends BaseMapProvider {
   /// Registers the path direction arrow images.
   Future<void> _loadPathArrowImage(IwayMapController controller) async {
     try {
-      final bytes = await creator.createDirectionArrow();
+      final bytes = await creator.createDirectionArrowStrip();
       await _addImageSafe(controller, _kPathArrowImageId, bytes);
     } catch (e) {
       print("_loadPathArrowImage $e");
@@ -8393,13 +8255,6 @@ class IwayMapProvider extends BaseMapProvider {
         'features': [],
       });
 
-      await controller.addGeoJsonSource(_pathArrowPointSourceId, {
-        'type': 'FeatureCollection',
-        'features': [],
-      });
-      // A style reload recreates the source empty: lay the arrows out again.
-      _arrowsBuiltZoom = null;
-
       await controller.addGeoJsonSource(_pathShineSourceId, {
         'type': 'FeatureCollection',
         'features': [],
@@ -8426,6 +8281,7 @@ class IwayMapProvider extends BaseMapProvider {
         _pathOutlineLayerId,          // new layer id, e.g. 'path-solid-outline'
         _layerProps(_pathOutlineLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathOutlineLayerId),
+          lineHideBehindWalls: true,
           lineColor: "#FFFFFF",        // white outline
           lineWidth: 14,  // will be wider via lineGapWidth trick
           lineOpacity: op(const ["get", "lineOpacity"]),
@@ -8447,6 +8303,7 @@ class IwayMapProvider extends BaseMapProvider {
         _pathSolidLayerId,
         _layerProps(_pathSolidLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathSolidLayerId),
+          lineHideBehindWalls: true,
           lineColor: ["get", "lineColor"],
           lineWidth: ["get", "lineWidth"],
           lineOpacity: op(const ["get", "lineOpacity"]),
@@ -8461,26 +8318,31 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
-      // Repetitive small arrows. Points laid out by _refreshPathArrows (the
-      // renderer has no `symbol-placement: line`), each carrying its rotation.
-      await _addSymbolLayerSafe(controller,
-        _pathArrowPointSourceId,
+      // Small arrows repeated along the route: an image with one arrow and the
+      // gap to the next, drawn as part of the line so walls hide both alike.
+      await controller.addLineLayer(
+        _polylineSourceId,
         _pathArrowLayerId,
-        const SymbolLayerProperties(
-          iconImage: _kPathArrowImageId,
-          iconSize: [
+        _layerProps(_pathArrowLayerId, (op) => LineLayerProperties(
+          visibility: _visibility(_pathArrowLayerId),
+          linePattern: _kPathArrowImageId,
+          lineWidth: const [
             "interpolate", ["linear"], ["zoom"],
-            0, 0.4,   // Scale down at extreme distance but keep visible
-            10, 0.6,
-            18, 0.8
+            0, 12.8,
+            10, 19.2,
+            18, 25.6,
           ],
-          iconRotate: ["get", "bearing"],
-          iconRotationAlignment: 'map',
-          iconAnchor: 'center',
-          iconAllowOverlap: true,
-          iconIgnorePlacement: true,
-          iconPadding: 0,
-        ),
+          lineOpacity: op(const ["get", "lineOpacity"]),
+          lineHideBehindWalls: true,
+        )),
+        filter: [
+          "all",
+          ["to-boolean", ["get", "path"]],
+          ["==", ["get", "style"], "solid"],
+          ["!", ["to-boolean", ["get", "isGreyOverlay"]]],
+        ],
+        enableInteraction: false,
+        belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
       // Moving shine that travels along the active path.
@@ -8501,6 +8363,7 @@ class IwayMapProvider extends BaseMapProvider {
         _pathDashedLayerId,
         _layerProps(_pathDashedLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathDashedLayerId),
+          lineHideBehindWalls: true,
           lineColor: ["get", "lineColor"],
           lineWidth: ["get", "lineWidth"],
           lineOpacity: op(const ["get", "lineOpacity"]),
@@ -8525,6 +8388,7 @@ class IwayMapProvider extends BaseMapProvider {
         _greyOverlayLayerId,
         _layerProps(_greyOverlayLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_greyOverlayLayerId),
+          lineHideBehindWalls: true,
           lineColor: ["get", "lineColor"],
           lineWidth: ["get", "lineWidth"],
           lineOpacity: op(const ["get", "lineOpacity"]),
