@@ -2367,7 +2367,7 @@ class MaplibreMapProvider extends BaseMapProvider {
     // slightly lower interpolation rate is invisible — while every frame saved
     // is one fewer full rotation-source push (and render-thread symbol
     // placement pass) fighting the camera pan. The puck layer is also
-    // ignore-placement now (see enableMarkerLayers Layer 8) so each of these
+    // ignore-placement now (see enableMarkerLayers Layer 9) so each of these
     // pushes is far cheaper than before, but fewer still is better.
     const fps = 14;
     const frameMs = 1000 ~/ fps;
@@ -5827,7 +5827,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           ),
         ),
         enableInteraction: false,
-        belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+        belowLayerId: await _webSafeBelowLayerId(controller, _priorityMarkerLayerId),
       );
 
       _isCircleLayersEnabled = true;
@@ -6503,7 +6503,30 @@ class MaplibreMapProvider extends BaseMapProvider {
           minzoom: 17.0
       );
 
-      // Layer 8: Rotation markers (separate source)
+      // Layer 8: isPriority markers (path source / destination pins, path stops).
+      // Added before the rotation layers so the user puck draws on top of them.
+      await controller.addSymbolLayer(
+        _clusterSourceId,
+        _priorityMarkerLayerId,
+        _layerProps(_priorityMarkerLayerId, (op) => SymbolLayerProperties(
+          visibility: _visibility(_priorityMarkerLayerId),
+          symbolSortKey: ["+", 5000, _kSortKeyExpression],
+          iconImage: ["get", "icon"],
+          // Same standalone-pin class as the user and selected markers, so it
+          // keeps the same visual weight as those.
+          iconSize: 1.5 * _kIconScale,
+          iconAllowOverlap: true,
+          textAllowOverlap: false,
+          // Hidden under a patch like the other venue markers.
+          iconOpacity: _markerOpacity(op),
+          textOpacity: _markerOpacity(op),
+        )),
+        filter: _mixedMarkerFilter(_priorityMarkerLayerId, ["to-boolean", ["get", "isPriority"]]),
+        enableInteraction: true,
+        belowLayerId: null,
+      );
+
+      // Layer 9: Rotation markers (separate source)
       await controller.addSymbolLayer(
         _rotationSourceId,
         _rotationMarkerLayerId,
@@ -6552,15 +6575,15 @@ class MaplibreMapProvider extends BaseMapProvider {
           textIgnorePlacement: true,
         )),
         // The real puck (map-aligned / heading-rotated). Screen-aligned markers
-        // are drawn by Layer 8b below instead.
+        // are drawn by Layer 9b below instead.
         filter: ["!", ["to-boolean", ["get", "faceUser"]]],
         enableInteraction: true,
-        // On top for now; the zone labels are added under it later.
+        // Above the priority pins; the zone labels are added under those later.
         belowLayerId: null,
       );
 
-      // Layer 8b: Rotation markers that always FACE THE USER (viewport-aligned).
-      // Same source as Layer 8, but the icon ignores map rotation and heading —
+      // Layer 9b: Rotation markers that always FACE THE USER (viewport-aligned).
+      // Same source as Layer 9, but the icon ignores map rotation and heading —
       // it stays upright on screen as the map moves. Used by shared-location
       // markers (faceUser=true), never the puck.
       await _addSymbolLayerSafe(
@@ -6592,33 +6615,11 @@ class MaplibreMapProvider extends BaseMapProvider {
         ),
         filter: ["to-boolean", ["get", "faceUser"]],
         enableInteraction: true,
-        // On top for now; the zone labels are added under it later.
+        // Above the priority pins; the zone labels are added under those later.
         belowLayerId: null,
       );
 
-      // Layer 9: isPriority markers
-      await controller.addSymbolLayer(
-        _clusterSourceId,
-        _priorityMarkerLayerId,
-        _layerProps(_priorityMarkerLayerId, (op) => SymbolLayerProperties(
-          visibility: _visibility(_priorityMarkerLayerId),
-          symbolSortKey: ["+", 5000, _kSortKeyExpression],
-          iconImage: ["get", "icon"],
-          // Same standalone-pin class as the user and selected markers, so it
-          // keeps the same visual weight as those.
-          iconSize: 1.5 * _kIconScale,
-          iconAllowOverlap: true,
-          textAllowOverlap: false,
-          // Hidden under a patch like the other venue markers.
-          iconOpacity: _markerOpacity(op),
-          textOpacity: _markerOpacity(op),
-        )),
-        filter: _mixedMarkerFilter(_priorityMarkerLayerId, ["to-boolean", ["get", "isPriority"]]),
-        enableInteraction: true,
-        belowLayerId: null,
-      );
-
-      // Layer 9b: Temporary allow-overlap override markers.
+      // Layer 9c: Temporary allow-overlap override markers.
       // Mirrors the normal icon-marker styling but with icon/text overlap forced
       // on, so toggled markers stay visible regardless of collision. Excludes
       // priority/structural markers (they are handled by their own layers).
@@ -7224,7 +7225,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   ///
   /// Their stacking settles who wins a collision: MapLibre places symbol
   /// layers top-down, and a label that would overlap one already placed is
-  /// dropped. Each is added directly under the user puck, so the last one
+  /// dropped. Each is added directly under the priority pins, so the last one
   /// added ends on top: campus over building over section. That also puts them
   /// above every landmark layer, whose covered markers — transparent but still
   /// placed — would otherwise knock them out. The campus label allows overlap
@@ -7255,7 +7256,7 @@ class MaplibreMapProvider extends BaseMapProvider {
               )),
       filter: ["to-boolean", ["get", "section"]],
       enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+      belowLayerId: await _webSafeBelowLayerId(controller, _priorityMarkerLayerId),
       // Its own range, so it is not placed where it is invisible: from the
       // start of its fade-out under the building patches, up to [sectionZoom].
       minzoom: _fadeEnabled ? t.building - _kOutgoingFadeSpan : t.building,
@@ -7280,7 +7281,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         ["!", _kOnCampus],
       ],
       enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+      belowLayerId: await _webSafeBelowLayerId(controller, _priorityMarkerLayerId),
       // Its tier only, so it is not placed where it is invisible — and with
       // no campus to replace it, every zoom below its tier too.
       minzoom: !_hasCampus
@@ -7305,7 +7306,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         _kOnCampus,
       ],
       enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+      belowLayerId: await _webSafeBelowLayerId(controller, _priorityMarkerLayerId),
       maxzoom: t.campus,
     );
 
@@ -7571,7 +7572,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
-      // Grey overlay — above all path layers, below user marker
+      // Grey overlay — above all path layers, below priority pins and user marker
       await controller.addLineLayer(
         _polylineSourceId,
         _greyOverlayLayerId,
@@ -7585,7 +7586,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         )),
         filter: ["to-boolean", ["get", "isGreyOverlay"]],
         enableInteraction: false,
-        belowLayerId: await _webSafeBelowLayerId(controller, _rotationMarkerLayerId),
+        belowLayerId: await _webSafeBelowLayerId(controller, _priorityMarkerLayerId),
       );
 
       _isPolylineLayersEnabled = true;
