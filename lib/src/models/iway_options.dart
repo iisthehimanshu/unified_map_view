@@ -67,12 +67,35 @@ class IwayRouteStyle {
   /// How fast the dots move toward the destination; 0 keeps them still.
   final double? dotSpeed;
 
+  /// Colour of the dots, `'#rrggbb'`.
+  final String? dotColor;
+
+  /// Colour of the route, `'#rrggbb'`. The part already walked stays grey.
+  final String? color;
+
+  /// Width of the route in pixels; null keeps the width the SDK asks for.
+  final double? width;
+
+  /// Colour and width of the dark edge on each side of the route; a width of
+  /// 0 removes it.
+  final String? edgeColor;
+  final double? edgeWidth;
+
+  /// Whether walls and rooms in front of the route hide it in 3D.
+  final bool? hideBehindWalls;
+
   const IwayRouteStyle({
     this.highlight,
     this.highlightRadius,
     this.highlightDim,
     this.dots,
     this.dotSpeed,
+    this.dotColor,
+    this.color,
+    this.width,
+    this.edgeColor,
+    this.edgeWidth,
+    this.hideBehindWalls,
   });
 
   /// This style with the fields [other] names written over it.
@@ -82,6 +105,107 @@ class IwayRouteStyle {
         highlightDim: other?.highlightDim ?? highlightDim,
         dots: other?.dots ?? dots,
         dotSpeed: other?.dotSpeed ?? dotSpeed,
+        dotColor: other?.dotColor ?? dotColor,
+        color: other?.color ?? color,
+        width: other?.width ?? width,
+        edgeColor: other?.edgeColor ?? edgeColor,
+        edgeWidth: other?.edgeWidth ?? edgeWidth,
+        hideBehindWalls: other?.hideBehindWalls ?? hideBehindWalls,
+      );
+}
+
+/// How lifts are drawn on the iway map. Null fields keep the current setting.
+@immutable
+class IwayLiftStyle {
+  /// Whether lifts standing together draw as one icon with their count.
+  final bool? combine;
+
+  /// How close, in metres, lifts must stand to be combined.
+  final double? combineRadius;
+
+  /// Colour of the count badge, `'#rrggbb'`.
+  final String? badgeColor;
+
+  /// Whether a lift on its own shows its name before it is selected.
+  final bool? showNames;
+
+  const IwayLiftStyle(
+      {this.combine, this.combineRadius, this.badgeColor, this.showNames});
+
+  /// This style with the fields [other] names written over it.
+  IwayLiftStyle merge(IwayLiftStyle? other) => IwayLiftStyle(
+        combine: other?.combine ?? combine,
+        combineRadius: other?.combineRadius ?? combineRadius,
+        badgeColor: other?.badgeColor ?? badgeColor,
+        showNames: other?.showNames ?? showNames,
+      );
+}
+
+/// The section's colour on its floor and rooms once zoomed in. Null fields
+/// keep the current setting.
+@immutable
+class IwaySectionStyle {
+  /// Whether floor and rooms take the section's colour; off, they keep the
+  /// colours of the venue data.
+  final bool? tint;
+
+  /// How light the floor's shade is, 0 (the section's colour) to 1 (white).
+  final double? floorLightness;
+
+  /// How dark the rooms' shade is, 0 (the section's colour) to 1 (black).
+  final double? roomDarkness;
+
+  const IwaySectionStyle({this.tint, this.floorLightness, this.roomDarkness});
+
+  /// This style with the fields [other] names written over it.
+  IwaySectionStyle merge(IwaySectionStyle? other) => IwaySectionStyle(
+        tint: other?.tint ?? tint,
+        floorLightness: other?.floorLightness ?? floorLightness,
+        roomDarkness: other?.roomDarkness ?? roomDarkness,
+      );
+}
+
+/// The sign boards along the route. Null fields keep the current setting.
+@immutable
+class IwaySignStyle {
+  /// Which signs are drawn: at the turns, "You are here" at the start, the
+  /// destination's (off, it is the destination pin) and at a lift, stairs or
+  /// escalator the route takes.
+  final bool? turns, start, destination, floorChanges;
+
+  /// The smallest turn, in degrees, that gets a sign.
+  final double? minTurnAngle;
+
+  /// Turn and floor-change signs are hidden below this zoom.
+  final double? minZoom;
+
+  /// Colours, `'#rrggbb'`: the board, its edge and arrow, and the
+  /// destination's board.
+  final String? boardColor, accentColor, destinationColor;
+
+  const IwaySignStyle({
+    this.turns,
+    this.start,
+    this.destination,
+    this.floorChanges,
+    this.minTurnAngle,
+    this.minZoom,
+    this.boardColor,
+    this.accentColor,
+    this.destinationColor,
+  });
+
+  /// This style with the fields [other] names written over it.
+  IwaySignStyle merge(IwaySignStyle? other) => IwaySignStyle(
+        turns: other?.turns ?? turns,
+        start: other?.start ?? start,
+        destination: other?.destination ?? destination,
+        floorChanges: other?.floorChanges ?? floorChanges,
+        minTurnAngle: other?.minTurnAngle ?? minTurnAngle,
+        minZoom: other?.minZoom ?? minZoom,
+        boardColor: other?.boardColor ?? boardColor,
+        accentColor: other?.accentColor ?? accentColor,
+        destinationColor: other?.destinationColor ?? destinationColor,
       );
 }
 
@@ -117,6 +241,31 @@ class IwayRouteStyle {
 ///     highlightDim: 0.45        # 0..1, how dark the rest gets
 ///     dots: true                # white dots along the route
 ///     dotSpeed: 1.1             # 0 = still
+///     dotColor: "#FFFFFF"
+///     color: "#1688FF"
+///     width: 8                  # pixels; leave out for the SDK's own width
+///     edgeColor: "#0B1B3A"
+///     edgeWidth: 1.5            # 0 = no edge
+///     hideBehindWalls: true
+///   lifts:
+///     combine: true             # nearby lifts as one icon with a count
+///     combineRadius: 10         # metres
+///     badgeColor: "#30577D"
+///     showNames: false
+///   sections:
+///     tint: true                # section colour on its floor and rooms
+///     floorLightness: 0.7       # 0..1, 1 = white
+///     roomDarkness: 0.15        # 0..1, 1 = black
+///   signs:
+///     turns: true
+///     start: true               # "You are here"
+///     destination: true         # false = the destination pin
+///     floorChanges: true        # lift / stairs / escalator
+///     minTurnAngle: 35          # degrees
+///     minZoom: 18
+///     boardColor: "#0B3FA8"
+///     accentColor: "#F59A0B"    # edge and arrow
+///     destinationColor: "#16A34A"
 /// ```
 ///
 /// Fine-tuning of the flat room labels goes through the per-layer `layers:`
@@ -138,6 +287,9 @@ class IwayOptions {
   final double? maxZoom;
   final IwayGestures? gestures;
   final IwayRouteStyle? route;
+  final IwayLiftStyle? lifts;
+  final IwaySectionStyle? sections;
+  final IwaySignStyle? signs;
 
   const IwayOptions({
     this.roomLabels,
@@ -148,6 +300,9 @@ class IwayOptions {
     this.maxZoom,
     this.gestures,
     this.route,
+    this.lifts,
+    this.sections,
+    this.signs,
   });
 
   /// These options with the fields [other] names written over them.
@@ -170,8 +325,15 @@ class IwayOptions {
               doubleTapZoom: g1?.doubleTapZoom ?? g0?.doubleTapZoom,
             ),
       route: route?.merge(other.route) ?? other.route,
+      lifts: lifts?.merge(other.lifts) ?? other.lifts,
+      sections: sections?.merge(other.sections) ?? other.sections,
+      signs: signs?.merge(other.signs) ?? other.signs,
     );
   }
+
+  /// Whether [value] is a `#rrggbb` colour.
+  static bool isHexColor(String value) =>
+      RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(value);
 
   /// Parses an `iway:` block. Problems are appended to [warnings] (as
   /// `iway.key: ...`) rather than thrown, like the rest of the config file.
@@ -191,6 +353,13 @@ class IwayOptions {
       return null;
     }
 
+    String? color(Object? v, String key) {
+      if (v == null) return null;
+      if (isHexColor(v.toString())) return v.toString();
+      warnings.add('iway.$key: expected a colour like "#1688ff", got "$v"');
+      return null;
+    }
+
     Map<String, Object?>? section(String key) {
       final v = map[key];
       if (v == null) return null;
@@ -205,7 +374,7 @@ class IwayOptions {
       }
     }
 
-    unknownKeys(map, const {'roomLabels', 'patchLabels', 'light', 'view3D', 'zoom', 'gestures', 'route'}, 'iway.');
+    unknownKeys(map, const {'roomLabels', 'patchLabels', 'light', 'view3D', 'zoom', 'gestures', 'route', 'lifts', 'sections', 'signs'}, 'iway.');
 
     IwayRoomLabels? labels(String key) {
       final v = map[key];
@@ -284,7 +453,8 @@ class IwayOptions {
     IwayRouteStyle? route;
     final r = section('route');
     if (r != null) {
-      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'dots', 'dotSpeed'}, 'iway.route.');
+      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'dots', 'dotSpeed', 'dotColor',
+        'color', 'width', 'edgeColor', 'edgeWidth', 'hideBehindWalls'}, 'iway.route.');
       route = IwayRouteStyle(
         highlight: flag(r['highlight'], 'route.highlight'),
         highlightRadius: number(r['highlightRadius'], 'route.highlightRadius')
@@ -292,6 +462,54 @@ class IwayOptions {
         highlightDim: number(r['highlightDim'], 'route.highlightDim')?.clamp(0.0, 1.0),
         dots: flag(r['dots'], 'route.dots'),
         dotSpeed: number(r['dotSpeed'], 'route.dotSpeed'),
+        dotColor: color(r['dotColor'], 'route.dotColor'),
+        color: color(r['color'], 'route.color'),
+        width: number(r['width'], 'route.width')?.clamp(1.0, double.infinity),
+        edgeColor: color(r['edgeColor'], 'route.edgeColor'),
+        edgeWidth: number(r['edgeWidth'], 'route.edgeWidth')?.clamp(0.0, double.infinity),
+        hideBehindWalls: flag(r['hideBehindWalls'], 'route.hideBehindWalls'),
+      );
+    }
+
+    IwayLiftStyle? lifts;
+    final lf = section('lifts');
+    if (lf != null) {
+      unknownKeys(lf, const {'combine', 'combineRadius', 'badgeColor', 'showNames'}, 'iway.lifts.');
+      lifts = IwayLiftStyle(
+        combine: flag(lf['combine'], 'lifts.combine'),
+        combineRadius: number(lf['combineRadius'], 'lifts.combineRadius')
+            ?.clamp(0.0, double.infinity),
+        badgeColor: color(lf['badgeColor'], 'lifts.badgeColor'),
+        showNames: flag(lf['showNames'], 'lifts.showNames'),
+      );
+    }
+
+    IwaySectionStyle? sections;
+    final sc = section('sections');
+    if (sc != null) {
+      unknownKeys(sc, const {'tint', 'floorLightness', 'roomDarkness'}, 'iway.sections.');
+      sections = IwaySectionStyle(
+        tint: flag(sc['tint'], 'sections.tint'),
+        floorLightness: number(sc['floorLightness'], 'sections.floorLightness')?.clamp(0.0, 1.0),
+        roomDarkness: number(sc['roomDarkness'], 'sections.roomDarkness')?.clamp(0.0, 1.0),
+      );
+    }
+
+    IwaySignStyle? signs;
+    final sg = section('signs');
+    if (sg != null) {
+      unknownKeys(sg, const {'turns', 'start', 'destination', 'floorChanges', 'minTurnAngle',
+        'minZoom', 'boardColor', 'accentColor', 'destinationColor'}, 'iway.signs.');
+      signs = IwaySignStyle(
+        turns: flag(sg['turns'], 'signs.turns'),
+        start: flag(sg['start'], 'signs.start'),
+        destination: flag(sg['destination'], 'signs.destination'),
+        floorChanges: flag(sg['floorChanges'], 'signs.floorChanges'),
+        minTurnAngle: number(sg['minTurnAngle'], 'signs.minTurnAngle')?.clamp(0.0, 180.0),
+        minZoom: number(sg['minZoom'], 'signs.minZoom'),
+        boardColor: color(sg['boardColor'], 'signs.boardColor'),
+        accentColor: color(sg['accentColor'], 'signs.accentColor'),
+        destinationColor: color(sg['destinationColor'], 'signs.destinationColor'),
       );
     }
 
@@ -304,6 +522,9 @@ class IwayOptions {
       maxZoom: maxZoom,
       gestures: gestures,
       route: route,
+      lifts: lifts,
+      sections: sections,
+      signs: signs,
     );
   }
 }

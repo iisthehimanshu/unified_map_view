@@ -28,7 +28,9 @@ class UnifiedMapController extends ChangeNotifier {
 
   MapLayerPolicy _layerPolicy = MapLayerPolicy.all;
   MapStyleConfig? _styleConfig;
-  IwayRouteStyle _routeStyle = const IwayRouteStyle();
+  /// What the host has set, from the config file and [setIwayOptions]; null
+  /// while it has set nothing.
+  IwayOptions? _iwayOptions;
 
   UnifiedMapController({
     required MapProvider initialProvider,
@@ -79,7 +81,7 @@ class UnifiedMapController extends ChangeNotifier {
     _providers.addAll(providers);
     _currentProvider = initialProvider;
     _styleConfig = styleConfig;
-    _routeStyle = _routeStyle.merge(styleConfig?.iway?.route);
+    _iwayOptions = styleConfig?.iway;
     _layerPolicy = styleConfig == null
         ? layerPolicy
         : layerPolicy.merge(styleConfig.layers);
@@ -221,15 +223,12 @@ class UnifiedMapController extends ChangeNotifier {
         await currentProviderImplementation.setMarkerTypeFilter(
             _currentMapController, _markerTypeFilter);
       }
-      final iway = _styleConfig?.iway;
+      final iway = _iwayOptions;
       if (iway != null) {
         await currentProviderImplementation.applyIwayOptions(
             _currentMapController, iway);
         notifyListeners();
       }
-      // Last: a setRouteStyle made before the map existed wins over the file.
-      await currentProviderImplementation.applyIwayOptions(
-          _currentMapController, IwayOptions(route: _routeStyle));
     }
 
     apply().catchError((Object e) {
@@ -515,13 +514,33 @@ class UnifiedMapController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// What the host has set of the route's look, from the config file and
-  /// [setRouteStyle]. Null fields are at the provider's default.
-  IwayRouteStyle get routeStyle => _routeStyle;
+  /// What the host has set of the iway map's options, from the config file,
+  /// [setIwayOptions] and [setRouteStyle]. Null fields are at the provider's
+  /// default.
+  IwayOptions get iwayOptions => _iwayOptions ?? const IwayOptions();
 
-  /// Turns the route's highlight and dots on or off, or tunes them, on the
-  /// live map. Only what is named changes. May be called before the map is
-  /// created. Only the iway provider draws these; others ignore it.
+  /// Changes any of the iway map's options on the live map: the route, lifts,
+  /// section colours, sign boards, labels, light, zoom limits and gestures.
+  /// Only what is named changes. May be called before the map is created.
+  /// Other providers ignore it.
+  ///
+  /// ```dart
+  /// controller.setIwayOptions(const IwayOptions(
+  ///   lifts: IwayLiftStyle(combine: false),
+  ///   sections: IwaySectionStyle(tint: false),
+  ///   signs: IwaySignStyle(turns: false, start: false),
+  /// ));
+  /// ```
+  Future<void> setIwayOptions(IwayOptions options) async {
+    _iwayOptions = _iwayOptions?.merge(options) ?? options;
+    if (_currentMapController != null) {
+      await currentProviderImplementation.applyIwayOptions(
+          _currentMapController, options);
+    }
+    notifyListeners();
+  }
+
+  /// [setIwayOptions] for the route alone.
   ///
   /// ```dart
   /// controller.setRouteStyle(highlight: false);           // no dimming
@@ -534,21 +553,28 @@ class UnifiedMapController extends ChangeNotifier {
     double? highlightDim,
     bool? dots,
     double? dotSpeed,
-  }) async {
-    final change = IwayRouteStyle(
-      highlight: highlight,
-      highlightRadius: highlightRadius,
-      highlightDim: highlightDim,
-      dots: dots,
-      dotSpeed: dotSpeed,
-    );
-    _routeStyle = _routeStyle.merge(change);
-    if (_currentMapController != null) {
-      await currentProviderImplementation.applyIwayOptions(
-          _currentMapController, IwayOptions(route: change));
-    }
-    notifyListeners();
-  }
+    String? dotColor,
+    String? color,
+    double? width,
+    String? edgeColor,
+    double? edgeWidth,
+    bool? hideBehindWalls,
+  }) =>
+      setIwayOptions(IwayOptions(
+        route: IwayRouteStyle(
+          highlight: highlight,
+          highlightRadius: highlightRadius,
+          highlightDim: highlightDim,
+          dots: dots,
+          dotSpeed: dotSpeed,
+          dotColor: dotColor,
+          color: color,
+          width: width,
+          edgeColor: edgeColor,
+          edgeWidth: edgeWidth,
+          hideBehindWalls: hideBehindWalls,
+        ),
+      ));
 
   /// The render configuration this controller was built with, if any.
   MapStyleConfig? get styleConfig => _styleConfig;
@@ -570,7 +596,9 @@ class UnifiedMapController extends ChangeNotifier {
   /// ```
   Future<void> applyStyleConfig(MapStyleConfig config) async {
     _styleConfig = config;
-    _routeStyle = _routeStyle.merge(config.iway?.route);
+    if (config.iway != null) {
+      _iwayOptions = _iwayOptions?.merge(config.iway!) ?? config.iway;
+    }
     await updateLayers(config.layers);
     if (config.greyscale != null) await setGreyscale(config.greyscale!);
     if (config.fade != null) await setFade(config.fade!);

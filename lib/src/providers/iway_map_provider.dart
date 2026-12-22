@@ -107,13 +107,48 @@ class IwayMapProvider extends BaseMapProvider {
     // gestures: IwayGestures(rotate: true, tilt: true, zoom: true, scroll: true, doubleTapZoom: true),
 
     // The route: highlight dims the map away from it, dots move along it.
-    // Hosts change these live with UnifiedMapController.setRouteStyle.
+    // Hosts change these live with UnifiedMapController.setRouteStyle,
+    // and everything here with UnifiedMapController.setIwayOptions.
     route: IwayRouteStyle(
       highlight: true,
       highlightRadius: 6, // metres around the route that stay bright
       highlightDim: 0.45, // 0..1, how dark the rest gets
       dots: true,
       dotSpeed: 1.1, // 0 = still
+      dotColor: '#FFFFFF',
+      color: '#1688FF',
+      width: null, // pixels; null = the width the SDK asks for
+      edgeColor: '#0B1B3A',
+      edgeWidth: 1.5, // 0 = no edge
+      hideBehindWalls: true,
+    ),
+
+    // Lifts standing together draw as one icon with their count.
+    lifts: IwayLiftStyle(
+      combine: true,
+      combineRadius: 10, // metres
+      badgeColor: '#30577D',
+      showNames: false, // a lift's name before it is selected
+    ),
+
+    // The section's colour on its floor and rooms once zoomed in.
+    sections: IwaySectionStyle(
+      tint: true,
+      floorLightness: 0.7, // 0..1, 1 = white
+      roomDarkness: 0.15, // 0..1, 1 = black
+    ),
+
+    // Sign boards along the route.
+    signs: IwaySignStyle(
+      turns: true,
+      start: true, // "You are here"
+      destination: true, // false = the destination pin
+      floorChanges: true, // lift / stairs / escalator
+      minTurnAngle: 35, // degrees
+      minZoom: 18, // turn and floor-change signs are hidden below it
+      boardColor: '#0B3FA8',
+      accentColor: '#F59A0B', // edge and arrow
+      destinationColor: '#16A34A',
     ),
   );
   // ══════════════════════════════════════════════════════════════════════════
@@ -1361,6 +1396,18 @@ class IwayMapProvider extends BaseMapProvider {
   IwayRouteStyle get _routeStyle =>
       _iwayOptions.route ?? const IwayRouteStyle();
 
+  IwayLiftStyle get _liftStyle => _iwayOptions.lifts ?? const IwayLiftStyle();
+  IwaySectionStyle get _sectionStyle =>
+      _iwayOptions.sections ?? const IwaySectionStyle();
+  IwaySignStyle get _signStyle => _iwayOptions.signs ?? const IwaySignStyle();
+
+  /// [hex] when it is a colour, else [fallback].
+  static String _hexOr(String? hex, String fallback) =>
+      hex != null && IwayOptions.isHexColor(hex) ? hex : fallback;
+
+  static Color _colorOr(String? hex, String fallback) =>
+      RenderingUtilities.hexToColor(_hexOr(hex, fallback));
+
   /// How room names are drawn right now.
   IwayRoomLabels get roomLabels =>
       _flatRoomLabels ? IwayRoomLabels.flat : IwayRoomLabels.upright;
@@ -1438,12 +1485,60 @@ class IwayMapProvider extends BaseMapProvider {
       }
     }
 
-    // Route highlight and dots.
+    // The route's line, dots and highlight.
     if (options.route != null) {
-      final ids = [_pathOutlineLayerId, _pathDotsLayerId];
-      // Pushed again once the layers exist, if they are being created now.
-      _everApplied.addAll(ids);
-      await _applyLayerPolicy(controller, only: ids, force: true);
+      final ids = [
+        _pathOutlineLayerId, _pathSolidLayerId, _pathDotsLayerId,
+        _pathDashedLayerId, _greyOverlayLayerId,
+      ];
+      try {
+        if (options.route!.dotColor != null) await _loadPathDotsImage(controller);
+        // Pushed again once the layers exist, if they are being created now.
+        _everApplied.addAll(ids);
+        await _applyLayerPolicy(controller, only: ids, force: true);
+      } catch (e) {
+        print('iway options: route style failed: $e');
+      }
+    }
+
+    // The signs, and the route's own colour and width.
+    if (options.signs != null || options.route != null) {
+      try {
+        if (options.signs != null) {
+          // Build the signs again, without forgetting how far the user is.
+          _cornerFeaturesSignature = null;
+          await _refreshDestinationSigns(controller);
+        }
+        final position = _navigationPosition;
+        await _updatePolylineSource(controller);
+        if (position != null && _navigationPosition == null) {
+          _navigationPosition = position;
+          await _refreshCornerVisibility(controller);
+        }
+      } catch (e) {
+        print('iway options: sign style failed: $e');
+      }
+    }
+
+    // Lifts, and the destination's sign or pin: both are markers.
+    if ((options.lifts != null || options.signs != null) && _isClusteringEnabled) {
+      try {
+        await setGeoJsonSource(controller, _symbols, _clusterSourceId,
+            selectedMarkerId: selectedLocation?.marker?.id,
+            scheduleSettleRepushes: false);
+      } catch (e) {
+        print('iway options: marker style failed: $e');
+      }
+    }
+
+    // Section colour on floors and rooms.
+    if (options.sections != null) {
+      try {
+        await _updatePolygonSource(controller,
+            selectPolygonIds: _currentSelectionGroup);
+      } catch (e) {
+        print('iway options: section style failed: $e');
+      }
     }
 
     // Light on the 3D rooms.
@@ -2592,6 +2687,7 @@ class IwayMapProvider extends BaseMapProvider {
           // A lift's icon says it all; its name shows once it is selected.
           final bool iconOnly = group != null ||
               (sourceID == _clusterSourceId &&
+                  _liftStyle.showNames != true &&
                   marker.id != selectedMarkerId &&
                   _hasUsableIcon(marker) &&
                   _isLiftMarker(marker));
@@ -2846,7 +2942,10 @@ class IwayMapProvider extends BaseMapProvider {
           LandmarkAssetType.lift;
 
   List<MarkerGroup> _markerGroups(List<GeoJsonMarker> markers) =>
-      groupNearbyMarkers(markers, kindOf: (marker) {
+      _liftStyle.combine == false
+          ? const []
+          : groupNearbyMarkers(markers,
+              radiusMeters: _liftStyle.combineRadius ?? 10, kindOf: (marker) {
         if (!_isLiftMarker(marker) || !_hasUsableIcon(marker)) return null;
         // Markers forced visible on their own stay on their own.
         if (_overlapOverrideIds.any((id) => marker.id.contains(id))) return null;
@@ -2862,7 +2961,8 @@ class IwayMapProvider extends BaseMapProvider {
   final Map<String, Future<void>> _groupIconLoads = {};
 
   String _groupIconId(MarkerGroup group) =>
-      'group|${group.members.first.assetPath}|${group.count}';
+      'group|${group.members.first.assetPath}|${group.count}'
+      '|${_hexOr(_liftStyle.badgeColor, '#30577D')}';
 
   /// Registers the count-badged icon of every group in [markers]. A group
   /// whose icon cannot be made falls back to the plain icon.
@@ -2894,7 +2994,10 @@ class IwayMapProvider extends BaseMapProvider {
       }
       if (bytes == null || bytes.isEmpty) return;
       await _addImageSafe(controller, _dbgReg(id),
-          await creator.createCountBadgeIcon(iconBytes: bytes, count: group.count));
+          await creator.createCountBadgeIcon(
+              iconBytes: bytes,
+              count: group.count,
+              badgeColor: _colorOr(_liftStyle.badgeColor, '#30577D')));
       _groupIconIds.add(id);
     } catch (e) {
       print('group icon $id failed: $e');
@@ -3505,12 +3608,17 @@ class IwayMapProvider extends BaseMapProvider {
           Colors.white;
 
       final Color? sectionColor =
-          SectionTint.tintsRoom(type) ? sectionColorOf(polygon) : null;
+          _sectionStyle.tint != false && SectionTint.tintsRoom(type)
+              ? sectionColorOf(polygon)
+              : null;
       final Color fillColor = sectionColor == null
           ? dataFillColor
-          : SectionTint.room(sectionColor).withValues(alpha: dataFillColor.a);
-      final Color? floorTint =
-          type == 'section' || type == 'sub section' ? ownColor(polygon) : null;
+          : SectionTint.room(sectionColor, _sectionStyle.roomDarkness ?? 0.15)
+              .withValues(alpha: dataFillColor.a);
+      final Color? floorTint = _sectionStyle.tint != false &&
+              (type == 'section' || type == 'sub section')
+          ? ownColor(polygon)
+          : null;
 
       final Color strokeColor = (strokeColorHex != null &&
           strokeColorHex != "undefined" &&
@@ -3571,7 +3679,7 @@ class IwayMapProvider extends BaseMapProvider {
           'fillOpacity': fillColor.a,
           if (floorTint != null)
             'tintColor':
-                '#${RenderingUtilities.colorToMapplsHex(_shade(SectionTint.floor(floorTint)))}',
+                '#${RenderingUtilities.colorToMapplsHex(_shade(SectionTint.floor(floorTint, _sectionStyle.floorLightness ?? 0.7)))}',
           'isSelected': selectPolygonIds?.contains(polygon.id) ?? false,
           if (roomLabels[polygon.id] != null) 'label': roomLabels[polygon.id],
           if (sectionLabels[polygon.id] != null) 'patchLabel': sectionLabels[polygon.id],
@@ -4752,16 +4860,42 @@ class IwayMapProvider extends BaseMapProvider {
   /// Bumped by every [_updatePolylineSource] call; see the corner pass there.
   int _cornerPass = 0;
 
-  static const double _kTurnSignMinZoom = 18;
-
   /// The route's end, drawn as its green sign.
-  static bool _isDestinationSign(GeoJsonMarker marker) =>
+  bool _isDestinationSign(GeoJsonMarker marker) =>
+      _signStyle.destination != false && _isNamedDestination(marker);
+
+  static bool _isNamedDestination(GeoJsonMarker marker) =>
       marker.iconName == 'Destination' && (marker.title ?? '').trim().isNotEmpty;
+
+  static const Offset _kSignAnchor = Offset(0.5, 1.0);
+
+  /// The anchor each destination marker came with, for its pin: drawing the
+  /// sign moves it to the foot of the pole.
+  final Map<String, Offset?> _destinationPinAnchors = {};
+
+  /// Draws every destination marker again, as its sign or its pin.
+  Future<void> _refreshDestinationSigns(IwayMapController controller) async {
+    for (final marker in _symbols.where(_isNamedDestination).toList()) {
+      if (_destinationPinAnchors.containsKey(marker.id)) {
+        marker.anchor = _destinationPinAnchors[marker.id];
+      }
+      _markerContentKeys.remove(marker.id);
+      await _loadAndTrackMarkerIcon(controller, marker);
+    }
+  }
 
   /// The route is asked for in the SDK's `#448AFF`; this map draws it in the
   /// stronger blue its dark edge and white dots are designed around.
-  static String _routeBlue(String hex) =>
-      hex.toUpperCase() == '#448AFF' ? '#1688FF' : hex;
+  String _routeColor(String hex) => hex.toUpperCase() == '#448AFF'
+      ? _hexOr(_routeStyle.color, '#1688FF')
+      : hex;
+
+  /// The width features carry: the solid route adds 2 pixels to it.
+  double _routeWidth(GeoJsonPolyline line, bool isPath) {
+    final width = _routeStyle.width;
+    if (isPath && width != null) return max(width - 2, 0.0);
+    return line.properties?['width']?.toDouble() ?? 4.0;
+  }
 
   Future<void> _updatePolylineSource(IwayMapController controller) async {
     if (!_isPolylineLayersEnabled) {
@@ -4785,9 +4919,10 @@ class IwayMapProvider extends BaseMapProvider {
           'id': line.id,
           'type': 'default',
           'isSelected': false,
-          'lineColor': _shadeHex(_routeBlue(line.properties?['fillColor'] ?? '#000000')),
+          'lineColor': _shadeHex(_routeColor(line.properties?['fillColor'] ?? '#000000')),
           'lineOpacity': line.properties?['fillOpacity'] ?? 1.0,
-          'lineWidth': line.properties?['width']?.toDouble() ?? 4.0,
+          'lineWidth': _routeWidth(line, line.properties?['path'] ??
+              line.id.toLowerCase().contains("path")),
           'path': line.properties?['path'] ??
               line.id.toLowerCase().contains("path"),
           'style':line.properties?['style'],
@@ -4899,7 +5034,7 @@ class IwayMapProvider extends BaseMapProvider {
           if (diff < -180) diff += 360;
 
           // Only real turns get a sign; the path's slight bends don't.
-          if (diff.abs() > 35) {
+          if (diff.abs() > (_signStyle.minTurnAngle ?? 35)) {
             final String bubbleIconId = await _ensureSignBoardImage(
                 controller, headingTo ?? _turnLabel(diff),
                 arrowDegrees: _signArrowDegrees(diff));
@@ -5018,9 +5153,16 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   Future<void> _refreshCornerVisibility(IwayMapController controller) async {
-    final start = _navigationPosition == null ? _startSignFeature : null;
+    final start = _navigationPosition == null && _signStyle.start != false
+        ? _startSignFeature
+        : null;
+    final corners =
+        _signStyle.turns != false ? _allCornerFeatures : const <Map<String, dynamic>>[];
+    final floorChanges = _signStyle.floorChanges != false
+        ? _floorChangeFeatures
+        : const <Map<String, dynamic>>[];
     _startSignShown = start != null;
-    if (_allCornerFeatures.isEmpty && _floorChangeFeatures.isEmpty && start == null) {
+    if (corners.isEmpty && floorChanges.isEmpty && start == null) {
       await controller.setGeoJsonSource(_pathCornerSourceId, {
         "type": "FeatureCollection",
         "features": [],
@@ -5034,7 +5176,7 @@ class IwayMapProvider extends BaseMapProvider {
 
     // Below this zoom only the start keeps its sign: the turns' would
     // cover the route once the view is zoomed out this far.
-    const double hardCutoffZoom = _kTurnSignMinZoom;
+    final double hardCutoffZoom = _signStyle.minZoom ?? 18;
     if (zoom < hardCutoffZoom) {
       await controller.setGeoJsonSource(_pathCornerSourceId, {
         "type": "FeatureCollection",
@@ -5053,7 +5195,7 @@ class IwayMapProvider extends BaseMapProvider {
     // Reserve the actual next turn before decluttering nearby corners.
     // Otherwise a sharper later bend can replace the turn named by the callout.
     final upcoming = _upcomingTurnFeature();
-    final sorted = [..._allCornerFeatures]
+    final sorted = [...corners]
       ..sort((a, b) {
         if (identical(a, upcoming)) return -1;
         if (identical(b, upcoming)) return 1;
@@ -5070,12 +5212,12 @@ class IwayMapProvider extends BaseMapProvider {
               (upcoming['properties']['routeIndex'] as int);
     }
 
-    // The destination and floor changes have signs of their own to keep clear of.
+    // Keep clear of the destination, be it a sign or a pin, and floor changes.
     final taken = <Map<String, dynamic>>[
       if (start != null) start,
-      ..._floorChangeFeatures,
+      ...floorChanges,
       for (final marker in _symbols)
-        if (_isDestinationSign(marker))
+        if (_isNamedDestination(marker))
           {
             'geometry': {
               'coordinates': [marker.position.longitude, marker.position.latitude],
@@ -5108,7 +5250,7 @@ class IwayMapProvider extends BaseMapProvider {
     _visibleTurnKey = _turnKey(upcoming);
     await controller.setGeoJsonSource(_pathCornerSourceId, {
       "type": "FeatureCollection",
-      "features": [if (start != null) start, ...kept, ..._floorChangeFeatures],
+      "features": [if (start != null) start, ...kept, ...floorChanges],
     });
   }
 
@@ -5317,12 +5459,16 @@ class IwayMapProvider extends BaseMapProvider {
     String? header,
     double clearance = 0,
   }) async {
-    final key = '$text|$arrowDegrees|${icon?.codePoint}|$header|$clearance';
+    final board = _hexOr(_signStyle.boardColor, '#0B3FA8');
+    final accent = _hexOr(_signStyle.accentColor, '#F59A0B');
+    final key = '$text|$arrowDegrees|${icon?.codePoint}|$header|$clearance|$board|$accent';
     final known = _registeredSignBoardIds[key];
     if (known != null) return known;
     final bytes = await creator.createSignBoard(
         text: text, arrowDegrees: arrowDegrees, icon: icon, header: header,
-        clearance: clearance);
+        clearance: clearance,
+        boardColor: RenderingUtilities.hexToColor(board),
+        accentColor: RenderingUtilities.hexToColor(accent));
     final id = 'route_sign_$key';
     await _addImageSafe(controller, id, bytes);
     _registeredSignBoardIds[key] = id;
@@ -5505,7 +5651,8 @@ class IwayMapProvider extends BaseMapProvider {
         '|${marker.properties?['poiRef'] != null}'
         '|${marker.properties?['pathStop'] ?? false}'
         '|${marker.assetPath}|${size.width}x${size.height}'
-        '|$fontSize|$isGallery|${anchor.dx},${anchor.dy}|$text';
+        '|$fontSize|$isGallery|${anchor.dx},${anchor.dy}|$text'
+        '${_isDestinationSign(marker) ? '|sign ${marker.title} ${_signStyle.destinationColor}' : ''}';
     _markerContentKeys[marker.id] = key;
     return key;
   }
@@ -5870,7 +6017,8 @@ class IwayMapProvider extends BaseMapProvider {
   /// Registers the dots that move along the route.
   Future<void> _loadPathDotsImage(IwayMapController controller) async {
     try {
-      final bytes = await creator.createRouteDotStrip();
+      final bytes = await creator.createRouteDotStrip(
+          color: _colorOr(_routeStyle.dotColor, '#FFFFFF'));
       await _addImageSafe(controller, _kPathDotsImageId, bytes);
     } catch (e) {
       print("_loadPathDotsImage $e");
@@ -6007,6 +6155,9 @@ class IwayMapProvider extends BaseMapProvider {
     // Already baked once this session — a style reload wiped the addImage()
     // registrations but not the bytes, so re-register straight from the cache
     // instead of re-fetching the photo and re-entering the bake path.
+    if (_isNamedDestination(marker) && marker.anchor != _kSignAnchor) {
+      _destinationPinAnchors[marker.id] = marker.anchor;
+    }
     final _BakedMarkerIcon? cachedIcon = _bakedIconCache[_bakedIconKey(marker)];
     if (cachedIcon != null) {
       try {
@@ -6103,9 +6254,10 @@ class IwayMapProvider extends BaseMapProvider {
             marker,
             _BakedMarkerIcon(
               main: await creator.createSignBoard(
-                  text: marker.title!.trim(), arrived: true),
+                  text: marker.title!.trim(), arrived: true,
+                  arrivedColor: _colorOr(_signStyle.destinationColor, '#16A34A')),
               smallIconId: marker.id,
-              anchor: const Offset(0.5, 1.0),
+              anchor: _kSignAnchor,
             ),
           );
           return true;
@@ -8330,9 +8482,10 @@ class IwayMapProvider extends BaseMapProvider {
         _pathOutlineLayerId,          // new layer id, e.g. 'path-solid-outline'
         _layerProps(_pathOutlineLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathOutlineLayerId),
-          lineHideBehindWalls: true,
-          lineColor: "#0B1B3A", // a thin dark edge around the blue
-          lineWidth: const ["+", ["get", "lineWidth"], 5],
+          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
+          // A thin dark edge around the blue, which is 2 wider than the data.
+          lineColor: _hexOr(_routeStyle.edgeColor, '#0B1B3A'),
+          lineWidth: ["+", ["get", "lineWidth"], 2 + 2 * (_routeStyle.edgeWidth ?? 1.5)],
           lineOpacity: op(const ["get", "lineOpacity"]),
           lineCap: "round",
           lineJoin: "round",
@@ -8357,7 +8510,7 @@ class IwayMapProvider extends BaseMapProvider {
         _pathSolidLayerId,
         _layerProps(_pathSolidLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathSolidLayerId),
-          lineHideBehindWalls: true,
+          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
           lineColor: ["get", "lineColor"],
           lineWidth: const ["+", ["get", "lineWidth"], 2],
           lineOpacity: op(const ["get", "lineOpacity"]),
@@ -8387,7 +8540,7 @@ class IwayMapProvider extends BaseMapProvider {
           linePatternSpeed: _routeStyle.dotSpeed,
           lineWidth: const ["+", ["get", "lineWidth"], 2],
           lineOpacity: op(const ["get", "lineOpacity"]),
-          lineHideBehindWalls: true,
+          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
         )),
         filter: [
           "all",
@@ -8417,7 +8570,7 @@ class IwayMapProvider extends BaseMapProvider {
         _pathDashedLayerId,
         _layerProps(_pathDashedLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_pathDashedLayerId),
-          lineHideBehindWalls: true,
+          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
           lineColor: ["get", "lineColor"],
           lineWidth: ["get", "lineWidth"],
           lineOpacity: op(const ["get", "lineOpacity"]),
@@ -8442,7 +8595,7 @@ class IwayMapProvider extends BaseMapProvider {
         _greyOverlayLayerId,
         _layerProps(_greyOverlayLayerId, (op) => LineLayerProperties(
           visibility: _visibility(_greyOverlayLayerId),
-          lineHideBehindWalls: true,
+          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
           lineColor: ["get", "lineColor"],
           lineWidth: const ["+", ["get", "lineWidth"], 1],
           lineOpacity: op(const ["get", "lineOpacity"]),

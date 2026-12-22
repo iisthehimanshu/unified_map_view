@@ -1428,9 +1428,9 @@ class UnifiedMarkerCreator {
     return byteData!.buffer.asUint8List();
   }
 
-  /// One white dot, a little longer than wide, and the gap to the next:
+  /// One dot, a little longer than wide, and the gap to the next:
   /// repeated along the route as its pattern. As tall as the route is wide.
-  Future<Uint8List> createRouteDotStrip({double size = 64.0}) async {
+  Future<Uint8List> createRouteDotStrip({double size = 64.0, Color color = Colors.white}) async {
     final recorder = ui.PictureRecorder();
     final width = size * 2;
     Canvas(recorder).drawRRect(
@@ -1442,7 +1442,7 @@ class UnifiedMarkerCreator {
         ),
         Radius.circular(size * 0.19),
       ),
-      Paint()..color = Colors.white,
+      Paint()..color = color,
     );
     final image = await recorder.endRecording().toImage(width.ceil(), size.ceil());
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -1452,11 +1452,13 @@ class UnifiedMarkerCreator {
   /// Image pixels per logical pixel of [createSignBoard]: show it at 1 / this.
   static const double signBoardRatio = 3.0;
 
+  static const Color signBoardBlue = Color(0xFF0B3FA8);
+
   /// A wayfinding sign on a pole that stands on the image's bottom centre: a
-  /// blue board with an orange edge, [text] and an orange arrow turned
+  /// [boardColor] board with an [accentColor] edge, [text] and an arrow turned
   /// [arrowDegrees] clockwise from straight ahead (or [icon] in its place).
   /// [header] adds a pale row above it, like "You are here". With [arrived]
-  /// it is the destination's green board with a tick. The pole ends
+  /// it is the destination's [arrivedColor] board with a tick. The pole ends
   /// [clearance] above the image's bottom, clear of a marker standing there.
   Future<Uint8List> createSignBoard({
     required String text,
@@ -1465,9 +1467,11 @@ class UnifiedMarkerCreator {
     String? header,
     bool arrived = false,
     double clearance = 0,
+    Color boardColor = signBoardBlue,
+    Color accentColor = const Color(0xFFF59A0B),
+    Color arrivedColor = const Color(0xFF16A34A),
   }) async {
     const white = Color(0xFFFFFFFF);
-    const orange = Color(0xFFF59A0B);
     const poleHeight = 26.0, iconSize = 16.0, gap = 5.0, padH = 7.0, padV = 4.0;
     final edge = arrived ? 0.0 : 2.5;
     const rim = 1.5;
@@ -1510,15 +1514,18 @@ class UnifiedMarkerCreator {
             Rect.fromLTWH(0, 0, boardW, boardH).deflate(inset), Radius.circular(radius)),
         Paint()..color = color);
     box(0, 6, white);
-    if (!arrived) box(rim, 5, orange);
-    box(rim + edge, 3, arrived ? const Color(0xFF16A34A) : const Color(0xFF0B3FA8));
+    if (!arrived) box(rim, 5, accentColor);
+    box(rim + edge, 3, arrived ? arrivedColor : boardColor);
 
     final left = rim + edge;
     if (head != null) {
       canvas.drawRRect(
         RRect.fromRectAndCorners(Rect.fromLTWH(left, left, inner, headH),
             topLeft: const Radius.circular(3), topRight: const Radius.circular(3)),
-        Paint()..color = const Color(0xFF8FB0EC),
+        Paint()
+          ..color = boardColor == signBoardBlue
+              ? const Color(0xFF8FB0EC)
+              : Color.lerp(boardColor, white, 0.55)!,
       );
       canvas.drawCircle(Offset(left + padH + iconSize / 2, left + headH / 2), 4, Paint()..color = white);
       head.paint(canvas, Offset(left + padH + iconSize + gap, left + (headH - head.height) / 2));
@@ -1530,14 +1537,14 @@ class UnifiedMarkerCreator {
         text: TextSpan(
           text: String.fromCharCode(icon.codePoint),
           style: TextStyle(
-              fontSize: iconSize, fontFamily: icon.fontFamily, package: icon.fontPackage, color: orange),
+              fontSize: iconSize, fontFamily: icon.fontFamily, package: icon.fontPackage, color: accentColor),
         ),
         textDirection: TextDirection.ltr,
       )..layout();
       painter.paint(canvas, glyph - Offset(painter.width / 2, painter.height / 2));
     } else {
       final stroke = Paint()
-        ..color = arrived ? white : orange
+        ..color = arrived ? white : accentColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.4
         ..strokeCap = StrokeCap.round

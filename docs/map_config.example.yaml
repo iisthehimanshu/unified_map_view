@@ -35,8 +35,9 @@ greyscale: false
 # the venue name still stops drawing once you zoom past it.
 fade: true
 
-# Route look on the iway map (other providers ignore it). Change it on the live
-# map with UnifiedMapController.setRouteStyle.
+# Options of the iway map (other providers ignore them). The values below are
+# the defaults. Change them on the live map with
+# UnifiedMapController.setIwayOptions.
 iway:
   route:
     highlight: true          # dim the map away from the route
@@ -44,6 +45,31 @@ iway:
     highlightDim: 0.45       # 0..1, how dark the rest gets
     dots: true               # white dots along the route
     dotSpeed: 1.1            # 0 = still
+    dotColor: "#FFFFFF"
+    color: "#1688FF"
+    # width: 8               # pixels; leave out for the SDK's own width
+    edgeColor: "#0B1B3A"
+    edgeWidth: 1.5           # 0 = no edge
+    hideBehindWalls: true
+  lifts:
+    combine: true            # nearby lifts as one icon with a count
+    combineRadius: 10        # metres
+    badgeColor: "#30577D"
+    showNames: false         # a lift's name before it is selected
+  sections:
+    tint: true               # section colour on its floor and rooms, zoomed in
+    floorLightness: 0.7      # 0..1, 1 = white
+    roomDarkness: 0.15       # 0..1, 1 = black
+  signs:
+    turns: true
+    start: true              # "You are here"
+    destination: true        # false = the destination pin
+    floorChanges: true       # lift / stairs / escalator
+    minTurnAngle: 35         # degrees
+    minZoom: 18              # turn and floor-change signs are hidden below it
+    boardColor: "#0B3FA8"
+    accentColor: "#F59A0B"   # edge and arrow
+    destinationColor: "#16A34A"
 
 # Which landmark symbol types to draw.
 #   mode: all           -> every type
