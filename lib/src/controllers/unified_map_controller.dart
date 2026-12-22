@@ -28,6 +28,7 @@ class UnifiedMapController extends ChangeNotifier {
 
   MapLayerPolicy _layerPolicy = MapLayerPolicy.all;
   MapStyleConfig? _styleConfig;
+  IwayRouteStyle _routeStyle = const IwayRouteStyle();
 
   UnifiedMapController({
     required MapProvider initialProvider,
@@ -78,6 +79,7 @@ class UnifiedMapController extends ChangeNotifier {
     _providers.addAll(providers);
     _currentProvider = initialProvider;
     _styleConfig = styleConfig;
+    _routeStyle = _routeStyle.merge(styleConfig?.iway?.route);
     _layerPolicy = styleConfig == null
         ? layerPolicy
         : layerPolicy.merge(styleConfig.layers);
@@ -225,6 +227,9 @@ class UnifiedMapController extends ChangeNotifier {
             _currentMapController, iway);
         notifyListeners();
       }
+      // Last: a setRouteStyle made before the map existed wins over the file.
+      await currentProviderImplementation.applyIwayOptions(
+          _currentMapController, IwayOptions(route: _routeStyle));
     }
 
     apply().catchError((Object e) {
@@ -510,6 +515,41 @@ class UnifiedMapController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// What the host has set of the route's look, from the config file and
+  /// [setRouteStyle]. Null fields are at the provider's default.
+  IwayRouteStyle get routeStyle => _routeStyle;
+
+  /// Turns the route's highlight and dots on or off, or tunes them, on the
+  /// live map. Only what is named changes. May be called before the map is
+  /// created. Only the iway provider draws these; others ignore it.
+  ///
+  /// ```dart
+  /// controller.setRouteStyle(highlight: false);           // no dimming
+  /// controller.setRouteStyle(dots: false);                // plain blue line
+  /// controller.setRouteStyle(highlight: true, highlightDim: 0.3);
+  /// ```
+  Future<void> setRouteStyle({
+    bool? highlight,
+    double? highlightRadius,
+    double? highlightDim,
+    bool? dots,
+    double? dotSpeed,
+  }) async {
+    final change = IwayRouteStyle(
+      highlight: highlight,
+      highlightRadius: highlightRadius,
+      highlightDim: highlightDim,
+      dots: dots,
+      dotSpeed: dotSpeed,
+    );
+    _routeStyle = _routeStyle.merge(change);
+    if (_currentMapController != null) {
+      await currentProviderImplementation.applyIwayOptions(
+          _currentMapController, IwayOptions(route: change));
+    }
+    notifyListeners();
+  }
+
   /// The render configuration this controller was built with, if any.
   MapStyleConfig? get styleConfig => _styleConfig;
 
@@ -530,6 +570,7 @@ class UnifiedMapController extends ChangeNotifier {
   /// ```
   Future<void> applyStyleConfig(MapStyleConfig config) async {
     _styleConfig = config;
+    _routeStyle = _routeStyle.merge(config.iway?.route);
     await updateLayers(config.layers);
     if (config.greyscale != null) await setGreyscale(config.greyscale!);
     if (config.fade != null) await setFade(config.fade!);

@@ -105,6 +105,16 @@ class IwayMapProvider extends BaseMapProvider {
     // Gestures (null = keep MapConfig's settings).
     gestures: null,
     // gestures: IwayGestures(rotate: true, tilt: true, zoom: true, scroll: true, doubleTapZoom: true),
+
+    // The route: highlight dims the map away from it, dots move along it.
+    // Hosts change these live with UnifiedMapController.setRouteStyle.
+    route: IwayRouteStyle(
+      highlight: true,
+      highlightRadius: 6, // metres around the route that stay bright
+      highlightDim: 0.45, // 0..1, how dark the rest gets
+      dots: true,
+      dotSpeed: 1.1, // 0 = still
+    ),
   );
   // ══════════════════════════════════════════════════════════════════════════
 
@@ -1347,6 +1357,10 @@ class IwayMapProvider extends BaseMapProvider {
   /// The options applied so far; later calls override only what they name.
   IwayOptions _iwayOptions;
 
+  /// How the route is drawn right now.
+  IwayRouteStyle get _routeStyle =>
+      _iwayOptions.route ?? const IwayRouteStyle();
+
   /// How room names are drawn right now.
   IwayRoomLabels get roomLabels =>
       _flatRoomLabels ? IwayRoomLabels.flat : IwayRoomLabels.upright;
@@ -1361,15 +1375,7 @@ class IwayMapProvider extends BaseMapProvider {
     final controller = _controller;
     if (controller == null) {
       // Map not created yet: the layers are built in this mode.
-      _iwayOptions = IwayOptions(
-        roomLabels: labels,
-        patchLabels: _iwayOptions.patchLabels,
-        light: _iwayOptions.light,
-        tilt3D: _iwayOptions.tilt3D,
-        minZoom: _iwayOptions.minZoom,
-        maxZoom: _iwayOptions.maxZoom,
-        gestures: _iwayOptions.gestures,
-      );
+      _iwayOptions = _iwayOptions.merge(IwayOptions(roomLabels: labels));
       return;
     }
     await applyIwayOptions(controller, IwayOptions(roomLabels: labels));
@@ -1392,15 +1398,7 @@ class IwayMapProvider extends BaseMapProvider {
     final controller = _controller;
     if (controller == null) {
       // Map not created yet: the layers are built in this mode.
-      _iwayOptions = IwayOptions(
-        roomLabels: _iwayOptions.roomLabels,
-        patchLabels: labels,
-        light: _iwayOptions.light,
-        tilt3D: _iwayOptions.tilt3D,
-        minZoom: _iwayOptions.minZoom,
-        maxZoom: _iwayOptions.maxZoom,
-        gestures: _iwayOptions.gestures,
-      );
+      _iwayOptions = _iwayOptions.merge(IwayOptions(patchLabels: labels));
       return;
     }
     await applyIwayOptions(controller, IwayOptions(patchLabels: labels));
@@ -1413,24 +1411,7 @@ class IwayMapProvider extends BaseMapProvider {
   Future<void> applyIwayOptions(dynamic controller, IwayOptions options) async {
     if (controller is! IwayMapController) return;
     final before = _iwayOptions;
-    final g0 = before.gestures, g1 = options.gestures;
-    _iwayOptions = IwayOptions(
-      roomLabels: options.roomLabels ?? before.roomLabels,
-      patchLabels: options.patchLabels ?? before.patchLabels,
-      light: options.light ?? before.light,
-      tilt3D: options.tilt3D ?? before.tilt3D,
-      minZoom: options.minZoom ?? before.minZoom,
-      maxZoom: options.maxZoom ?? before.maxZoom,
-      gestures: (g0 == null && g1 == null)
-          ? null
-          : IwayGestures(
-              rotate: g1?.rotate ?? g0?.rotate,
-              tilt: g1?.tilt ?? g0?.tilt,
-              zoom: g1?.zoom ?? g0?.zoom,
-              scroll: g1?.scroll ?? g0?.scroll,
-              doubleTapZoom: g1?.doubleTapZoom ?? g0?.doubleTapZoom,
-            ),
-    );
+    _iwayOptions = before.merge(options);
 
     // Room labels: flat <-> upright.
     if (_flatRoomLabels != (before.roomLabels != IwayRoomLabels.upright)) {
@@ -1455,6 +1436,14 @@ class IwayMapProvider extends BaseMapProvider {
       } catch (e) {
         print('iway options: patch labels switch failed: $e');
       }
+    }
+
+    // Route highlight and dots.
+    if (options.route != null) {
+      final ids = [_pathOutlineLayerId, _pathDotsLayerId];
+      // Pushed again once the layers exist, if they are being created now.
+      _everApplied.addAll(ids);
+      await _applyLayerPolicy(controller, only: ids, force: true);
     }
 
     // Light on the 3D rooms.
@@ -8348,8 +8337,9 @@ class IwayMapProvider extends BaseMapProvider {
           lineCap: "round",
           lineJoin: "round",
           // The area around the route stays bright, the rest of the map dims.
-          lineSpotlightRadius: 6,
-          lineSpotlightOpacity: 0.45,
+          lineSpotlightRadius:
+              _routeStyle.highlight == false ? 0 : _routeStyle.highlightRadius,
+          lineSpotlightOpacity: _routeStyle.highlightDim,
         )),
         filter: [
           "all",
@@ -8391,9 +8381,10 @@ class IwayMapProvider extends BaseMapProvider {
         _polylineSourceId,
         _pathDotsLayerId,
         _layerProps(_pathDotsLayerId, (op) => LineLayerProperties(
-          visibility: _visibility(_pathDotsLayerId),
+          visibility: _visibility(_pathDotsLayerId,
+              internalVisible: _routeStyle.dots != false),
           linePattern: _kPathDotsImageId,
-          linePatternSpeed: 1.1,
+          linePatternSpeed: _routeStyle.dotSpeed,
           lineWidth: const ["+", ["get", "lineWidth"], 2],
           lineOpacity: op(const ["get", "lineOpacity"]),
           lineHideBehindWalls: true,

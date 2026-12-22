@@ -35,6 +35,16 @@ greyscale: false
 # the venue name still stops drawing once you zoom past it.
 fade: true
 
+# Route look on the iway map (other providers ignore it). Change it on the live
+# map with UnifiedMapController.setRouteStyle.
+iway:
+  route:
+    highlight: true          # dim the map away from the route
+    highlightRadius: 6       # metres around the route that stay bright
+    highlightDim: 0.45       # 0..1, how dark the rest gets
+    dots: true               # white dots along the route
+    dotSpeed: 1.1            # 0 = still
+
 # Which landmark symbol types to draw.
 #   mode: all           -> every type
 #   mode: only + types  -> only these

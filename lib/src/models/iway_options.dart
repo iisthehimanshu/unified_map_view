@@ -47,6 +47,44 @@ class IwayGestures {
       {this.rotate, this.tilt, this.zoom, this.scroll, this.doubleTapZoom});
 }
 
+/// How the route is drawn on the iway map. Null fields keep the current
+/// setting; see `UnifiedMapController.setRouteStyle` to change it live.
+@immutable
+class IwayRouteStyle {
+  /// Whether the area around the route stays bright while the rest of the map
+  /// dims.
+  final bool? highlight;
+
+  /// How far from the route, in metres, the map stays bright.
+  final double? highlightRadius;
+
+  /// How dark the rest of the map gets, 0 (not at all) to 1 (black).
+  final double? highlightDim;
+
+  /// Whether white dots are drawn along the route.
+  final bool? dots;
+
+  /// How fast the dots move toward the destination; 0 keeps them still.
+  final double? dotSpeed;
+
+  const IwayRouteStyle({
+    this.highlight,
+    this.highlightRadius,
+    this.highlightDim,
+    this.dots,
+    this.dotSpeed,
+  });
+
+  /// This style with the fields [other] names written over it.
+  IwayRouteStyle merge(IwayRouteStyle? other) => IwayRouteStyle(
+        highlight: other?.highlight ?? highlight,
+        highlightRadius: other?.highlightRadius ?? highlightRadius,
+        highlightDim: other?.highlightDim ?? highlightDim,
+        dots: other?.dots ?? dots,
+        dotSpeed: other?.dotSpeed ?? dotSpeed,
+      );
+}
+
 /// Options for features of the iway_indoor_map package, from the `iway:`
 /// block of a map config file (see [MapStyleConfig.iway]).
 ///
@@ -73,6 +111,12 @@ class IwayGestures {
 ///     zoom: true
 ///     scroll: true
 ///     doubleTapZoom: true
+///   route:
+///     highlight: true           # dim the map away from the route
+///     highlightRadius: 6        # metres around the route that stay bright
+///     highlightDim: 0.45        # 0..1, how dark the rest gets
+///     dots: true                # white dots along the route
+///     dotSpeed: 1.1             # 0 = still
 /// ```
 ///
 /// Fine-tuning of the flat room labels goes through the per-layer `layers:`
@@ -93,6 +137,7 @@ class IwayOptions {
   final double? minZoom;
   final double? maxZoom;
   final IwayGestures? gestures;
+  final IwayRouteStyle? route;
 
   const IwayOptions({
     this.roomLabels,
@@ -102,7 +147,31 @@ class IwayOptions {
     this.minZoom,
     this.maxZoom,
     this.gestures,
+    this.route,
   });
+
+  /// These options with the fields [other] names written over them.
+  IwayOptions merge(IwayOptions other) {
+    final g0 = gestures, g1 = other.gestures;
+    return IwayOptions(
+      roomLabels: other.roomLabels ?? roomLabels,
+      patchLabels: other.patchLabels ?? patchLabels,
+      light: other.light ?? light,
+      tilt3D: other.tilt3D ?? tilt3D,
+      minZoom: other.minZoom ?? minZoom,
+      maxZoom: other.maxZoom ?? maxZoom,
+      gestures: (g0 == null && g1 == null)
+          ? null
+          : IwayGestures(
+              rotate: g1?.rotate ?? g0?.rotate,
+              tilt: g1?.tilt ?? g0?.tilt,
+              zoom: g1?.zoom ?? g0?.zoom,
+              scroll: g1?.scroll ?? g0?.scroll,
+              doubleTapZoom: g1?.doubleTapZoom ?? g0?.doubleTapZoom,
+            ),
+      route: route?.merge(other.route) ?? other.route,
+    );
+  }
 
   /// Parses an `iway:` block. Problems are appended to [warnings] (as
   /// `iway.key: ...`) rather than thrown, like the rest of the config file.
@@ -136,7 +205,7 @@ class IwayOptions {
       }
     }
 
-    unknownKeys(map, const {'roomLabels', 'patchLabels', 'light', 'view3D', 'zoom', 'gestures'}, 'iway.');
+    unknownKeys(map, const {'roomLabels', 'patchLabels', 'light', 'view3D', 'zoom', 'gestures', 'route'}, 'iway.');
 
     IwayRoomLabels? labels(String key) {
       final v = map[key];
@@ -212,6 +281,20 @@ class IwayOptions {
       );
     }
 
+    IwayRouteStyle? route;
+    final r = section('route');
+    if (r != null) {
+      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'dots', 'dotSpeed'}, 'iway.route.');
+      route = IwayRouteStyle(
+        highlight: flag(r['highlight'], 'route.highlight'),
+        highlightRadius: number(r['highlightRadius'], 'route.highlightRadius')
+            ?.clamp(0.0, double.infinity),
+        highlightDim: number(r['highlightDim'], 'route.highlightDim')?.clamp(0.0, 1.0),
+        dots: flag(r['dots'], 'route.dots'),
+        dotSpeed: number(r['dotSpeed'], 'route.dotSpeed'),
+      );
+    }
+
     return IwayOptions(
       roomLabels: roomLabels,
       patchLabels: patchLabels,
@@ -220,6 +303,7 @@ class IwayOptions {
       minZoom: minZoom,
       maxZoom: maxZoom,
       gestures: gestures,
+      route: route,
     );
   }
 }
