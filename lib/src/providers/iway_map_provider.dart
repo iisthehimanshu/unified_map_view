@@ -10,14 +10,12 @@ import 'package:flutter/services.dart';
 import 'package:iway_indoor_map/iway_indoor_map.dart';
 // Shared with the MapLibre provider so both expose the same option type.
 import 'mapLibre_map_provider.dart' show MarkerSelectionAnimationStyle;
-import 'package:unified_map_view/src/config.dart';
 import 'package:unified_map_view/src/database/cache/cache_controller.dart';
 import 'package:unified_map_view/src/models/CameraBound.dart';
 import 'package:unified_map_view/src/models/camera_position.dart';
 import 'package:unified_map_view/src/models/selectedLocation.dart';
 import '../utils/UnifiedMarkerCreator.dart';
 import '../utils/geoJson/geoJsonUtils.dart';
-import '../utils/geoJson/predefined_markers.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
 import '../utils/route_overlay.dart';
@@ -35,7 +33,6 @@ import 'package:flutter_compass/flutter_compass.dart';
 
 import '../heading/heading_source.dart';
 import '../utils/web_viewport/map_viewport.dart';
-import 'package:http/http.dart' as http;
 import '../utils/LandmarkAssetType.dart';
 import '../models/marker_type_info.dart';
 
@@ -108,12 +105,12 @@ class IwayMapProvider extends BaseMapProvider {
     gestures: null,
     // gestures: IwayGestures(rotate: true, tilt: true, zoom: true, scroll: true, doubleTapZoom: true),
 
-    // The route: highlight dims the map away from it, dots move along it.
+    // The route: highlight covers the map away from it, dots move along it.
     // Hosts change these live with UnifiedMapController.setRouteStyle,
     // and everything here with UnifiedMapController.setIwayOptions.
     route: IwayRouteStyle(
       highlight: true,
-      highlightRadius: 6, // metres around the route that stay bright
+      highlightRadius: 6, // metres around the route that stay clear
       highlightDim: 0.5, // 0..1, how strongly the rest is covered
       highlightColor: '#FFFFFF', // with this: white fades, black darkens
       highlightHidesMarkers: true, // no markers or room names out there
@@ -280,14 +277,8 @@ class IwayMapProvider extends BaseMapProvider {
   final String _polylineSourceId = 'polylines-source';
 
   final String _pathCornerSourceId = 'path-corners-source';
-  final String _pathShineSourceId = 'path-shine-source';
-  final String _pathShineLayerId = 'path-shine-layer';
-  static const String _kShineImageId = '__path_shine__';
-  Timer? _pathShineTimer;
-  double _pathShineProgress = 0.0;
   List<Map<String, dynamic>> _allCornerFeatures = [];
   List<Map<String, dynamic>> _floorChangeFeatures = [];
-  List<Map<String, dynamic>> _visibleCornerFeatures = [];
 
   /// The "You are here" sign at the route's start, until the user moves.
   Map<String, dynamic>? _startSignFeature;
@@ -511,24 +502,6 @@ class IwayMapProvider extends BaseMapProvider {
     return _withStyleOverrides(layerId, build((base) => override ?? base));
   }
 
-  /// Registers [layerId]'s full property set without pushing it.
-  ///
-  /// For the handful of call sites that deliberately push a *partial* set —
-  /// the native branch of [_refreshMarkerLayerMinZooms] — so that a later
-  /// policy re-apply regenerates the state that branch intended rather than the
-  /// creation-time one.
-  void _registerLayerProps<P extends LayerProperties>(
-      String layerId, P Function(_OpacityResolver op) build) {
-    _propBuilders[layerId] = build;
-  }
-
-  /// The opacity resolver for [layerId], for call sites that build their own
-  /// property set rather than going through [_layerProps].
-  _OpacityResolver _opFor(String layerId) {
-    final override = _stateForLayer(layerId).opacity;
-    return (base) => override ?? base;
-  }
-
   /// The `visibility` layout value for [layerId], composing the host policy with
   /// the renderer's own intent.
   ///
@@ -713,7 +686,6 @@ class IwayMapProvider extends BaseMapProvider {
   // Styles
   // ---------------------------------------------------------------------------
 
-  @override
   /// Captured from [buildMap]'s config, because `config` is a parameter there
   /// rather than a field and [_refreshPatchAboveOpacity] — which is where the
   /// venue actually finishes drawing — cannot reach it.
@@ -1688,30 +1660,6 @@ class IwayMapProvider extends BaseMapProvider {
   /// section patch is still up (the patch spans up to [sectionLayerMaxZoom]).
   double buildingLabelMinZoom = 17.0;
 
-  /// Opacity `interpolate` expression for the section fill / labels.
-  ///
-  /// Visible from [lowEdge] (where the boundary layer hands off) up to
-  /// [sectionLayerMaxZoom] (where the buildings take over), fading in/out over
-  /// a short ramp at each end. [lowEdge] defaults to [sectionLayerMinZoom]; the
-  /// runtime refresh passes the venue's boundary fade-out zoom so the patches
-  /// only disappear on zoom-out once the "<venue name>" layer appears.
-  List<dynamic> _sectionZoomWindowOpacity({double? lowEdge}) {
-    final hi = sectionLayerMaxZoom;
-    final loFull = lowEdge ?? sectionLayerMinZoom;
-    // Keep the four zoom stops strictly increasing regardless of tuning.
-    final a = loFull - 0.2;
-    final b = max(loFull, a + 0.01);
-    final c = max(hi - 0.2, b + 0.01);
-    final d = max(hi, c + 0.01);
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      a, 0.0,
-      b, 1.0,
-      c, 1.0,
-      d, 0.0,
-    ];
-  }
-
   /// Inverse of the section fill's zoom-out ramp: 0 while the section patches
   /// are drawn, rising to the layer's normal opacity as they fade away.
   ///
@@ -2427,7 +2375,7 @@ class IwayMapProvider extends BaseMapProvider {
         final pushCircle = circle != null &&
             (progress >= 1.0 || elapsed - lastCircleMs >= circleIntervalMs);
         if (pushCircle) {
-          circle!.position =
+          circle.position =
               MapLocation(latitude: currentLat, longitude: currentLng);
           lastCircleMs = elapsed;
         }
@@ -3715,11 +3663,6 @@ class IwayMapProvider extends BaseMapProvider {
       };
     }).toList();
 
-    final patternKeys = features
-        .where((f) => (f['properties'] as Map)['hasPattern'] == true)
-        .map((f) => (f['properties'] as Map)['pattern'])
-        .toList();
-
     // Roof logo images first, so the rooms using them can draw straight away.
     await _registerRoofLogos(controller);
     await controller.setGeoJsonSource(
@@ -4161,54 +4104,6 @@ class IwayMapProvider extends BaseMapProvider {
   /// Points used to approximate a cylinder/sphere footprint circle.
   static const int _circleSegments = 16;
 
-  /// Parts of the same furniture item (seat/back/legs, top/legs...) are
-  /// built as independent, unwelded extrusion polygons. Where two parts
-  /// are only meant to *touch*, floating-point rounding and the circle
-  /// approximation above leave a sub-millimetre gap at the seam; at an
-  /// oblique pitch, fill-extrusion's per-feature edge anti-aliasing lets
-  /// whatever is underneath (floor layer, basemap) show through exactly
-  /// there, which reads as "transparent furniture". Outsetting every part
-  /// by this much forces neighbouring parts to overlap instead of merely
-  /// touch, closing the seam. It's well under furniture scale (chairs are
-  /// tens of centimetres), so it isn't visible as size inflation.
-  ///
-  /// Bumped hard on web: this value was tuned against native GLES/Metal
-  /// depth precision. WebGL's depth buffer is materially shallower on a lot
-  /// of browser/GPU combinations (notably ANGLE-backed Chrome on integrated
-  /// GPUs), so the same nudge that reliably breaks the depth tie natively
-  /// can still land inside WebGL's rounding error — which is exactly the
-  /// "furniture renders colorless, flips visible/invisible with camera
-  /// angle" report that only showed up on web. A first doubling (0.01->0.02)
-  /// was confirmed live to still be insufficient on a real device — flicker
-  /// persisted — so this goes straight to 5cm, ~well under a chair's own
-  /// scale (tens of centimetres) and still imperceptible as size inflation,
-  /// to buy real margin instead of nudging by millimetres at a time.
-  static const double _partSeamOverlap = kIsWeb ? 0.05 : 0.01;
-
-  /// Parts meant to sit flush against each other (a cushion directly on a
-  /// seat base, a tabletop layer on its frame) frequently share the exact
-  /// same footprint in the source data. Padding every part by the same
-  /// fixed amount (above) keeps those side walls perfectly coplanar —
-  /// which is exactly the condition that makes a GPU depth buffer flicker
-  /// between two features as the camera moves: it can't consistently
-  /// decide which coincident surface is nearer, so the "loser" shows
-  /// whatever is behind it (another part, or the floor), and the loser
-  /// flips as the view/projection matrix changes with tilt/rotation. This
-  /// is a property of any standard depth buffer (WebGL, GLES, Metal), not
-  /// a misconfigured render flag — MapLibre's native renderer already runs
-  /// depth test/write correctly for fill-extrusion. The fix has to be on
-  /// our side: never hand the renderer two bit-identical surfaces. Varying
-  /// the pad per part index guarantees no two parts of the same item can
-  /// ever end up with identical padded geometry, without needing to know
-  /// which part is meant to sit "inside" which.
-  ///
-  /// Bumped hard on web for the same depth-precision reason as
-  /// [_partSeamOverlap] above — the per-part spread needs to be wider to
-  /// stay outside WebGL's coarser rounding error. Combined with the base
-  /// overlap above, web parts now spread roughly 5cm-8cm apart by index.
-  static const int _seamJitterSteps = 6;
-  static const double _seamJitterStep = kIsWeb ? 0.006 : 0.0015;
-
   /// "3dRef" may arrive as a Map or as a JSON-encoded string depending on
   /// how the API serialized the property — accept both.
   Map<String, dynamic>? _furnitureRefOf(Map<String, dynamic> props) {
@@ -4360,7 +4255,6 @@ class IwayMapProvider extends BaseMapProvider {
     _pathDotsLayerId,
     _pathDashedLayerId,
     _greyOverlayLayerId,
-    _pathShineLayerId,
     _turnBubbleLayerId,
     _normalTextMarkerLayerId,
     '$_normalIconMarkerLayerId-withSectionId',
@@ -4392,7 +4286,7 @@ class IwayMapProvider extends BaseMapProvider {
     try {
       final ids = await controller.getLayerIds();
       for (final id in ids) {
-        if (_aboveFurnitureLayerIds.contains(id)) return id as String;
+        if (_aboveFurnitureLayerIds.contains(id)) return id;
       }
     } catch (_) {}
     return null;
@@ -4571,26 +4465,6 @@ class IwayMapProvider extends BaseMapProvider {
       minzoom: _furnitureMinZoom,
       belowLayerId: await _furnitureBelowLayerId(controller),
     ));
-  }
-
-  /// Removes the furniture fill-extrusion layer entirely (used when switching
-  /// to 2D). The source and flat fill layer stay in place.
-  Future<void> _removeFurnitureExtrusionLayer(
-      IwayMapController controller) async {
-    if (!_isFurnitureExtrusionAdded) return;
-    // Removing the re-adder matters: _applyLayerPolicy would otherwise rebuild
-    // the extrusion we are deliberately taking away for 2D.
-    for (final id in [_furnitureLayerId, _furnitureOpenLayerId]) {
-      _layerReAdders.remove(id);
-      try {
-        await controller.removeLayer(id);
-      } catch (_) {}
-      // Drop the builder too: the layer is gone until 3D is re-entered, and
-      // _applyLayerPolicy would otherwise keep trying to write to it.
-      _propBuilders.remove(id);
-      _everApplied.remove(id);
-    }
-    _isFurnitureExtrusionAdded = false;
   }
 
   Future<void> _updateFurnitureSource(IwayMapController controller) async {
@@ -4872,15 +4746,16 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  /// The lines the map stays bright around, when nothing is to be drawn away
-  /// from them (the same lines as [_pathOutlineLayerId]'s); empty otherwise.
+  /// The [_clearRoutes] when no markers and names are drawn away from them;
+  /// empty otherwise.
   List<List<MapLocation>> _highlightedRoutes() =>
       _routeStyle.highlightHidesMarkers == false
           ? const []
-          : _routesUnderOverlay();
+          : _clearRoutes();
 
-  /// The routes that [_drawRouteOverlay] leaves uncovered.
-  List<List<MapLocation>> _routesUnderOverlay() {
+  /// The routes that [_drawRouteOverlay] leaves clear (the same lines as
+  /// [_pathOutlineLayerId]'s).
+  List<List<MapLocation>> _clearRoutes() {
     final style = _routeStyle;
     if (style.highlight == false || (style.highlightRadius ?? 0) <= 0) {
       return const [];
@@ -4896,7 +4771,7 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   /// Whether [marker] is drawn while a route is highlighted: it is in the
-  /// bright area, or is the destination, forced visible, or names the venue
+  /// clear area, or is the destination, forced visible, or names the venue
   /// (drawn only when zoomed far out).
   bool _markerInHighlight(GeoJsonMarker marker) {
     final routes = _highlightedRoutes();
@@ -4912,7 +4787,7 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// Draws the markers and room names again when the highlighted area changed.
   Future<void> _refreshHighlightContents(IwayMapController controller) async {
-    final routes = _routesUnderOverlay();
+    final routes = _clearRoutes();
     final signature = routes.isEmpty
         ? ''
         : '${_routeStyle.highlightRadius}|${_routeStyle.highlightDim}|${_routeStyle.highlightColor}|'
@@ -4946,7 +4821,7 @@ class IwayMapProvider extends BaseMapProvider {
         await controller.removeLayer(_routeOverlayLayerId);
       } catch (_) {} // none yet
       final polygons = outsideOfLines(
-          _routesUnderOverlay(), _routeStyle.highlightRadius ?? 0);
+          _clearRoutes(), _routeStyle.highlightRadius ?? 0);
       if (polygons.isEmpty) return;
       final data = {
         'type': 'FeatureCollection',
@@ -5217,11 +5092,6 @@ class IwayMapProvider extends BaseMapProvider {
     return "U-turn";
   }
 
-  IconData _turnIcon(double diffDeg) {
-    if (diffDeg.abs() < 20) return Icons.straight;
-    return diffDeg > 0 ? Icons.turn_right : Icons.turn_left;
-  }
-
   double _calculateBearing(MapLocation start, MapLocation end) {
     double lat1 = start.latitude * pi / 180;
     double lon1 = start.longitude * pi / 180;
@@ -5246,33 +5116,6 @@ class IwayMapProvider extends BaseMapProvider {
     final h = sin(dLat / 2) * sin(dLat / 2) +
         cos(lat1) * cos(lat2) * sin(dLng / 2) * sin(dLng / 2);
     return 2 * R * atan2(sqrt(h), sqrt(1 - h));
-  }
-
-  MapLocation _pointAlongPath(List<MapLocation> points, double t) {
-    if (points.length < 2) return points.first;
-    double total = 0;
-    final segLengths = <double>[];
-    for (int i = 0; i < points.length - 1; i++) {
-      final d = _haversineMeters(points[i], points[i + 1]);
-      segLengths.add(d);
-      total += d;
-    }
-    if (total == 0) return points.first;
-    double target = t.clamp(0.0, 1.0) * total;
-    double accum = 0;
-    for (int i = 0; i < segLengths.length; i++) {
-      if (accum + segLengths[i] >= target) {
-        final segT = segLengths[i] == 0 ? 0.0 : (target - accum) / segLengths[i];
-        final a = points[i];
-        final b = points[i + 1];
-        return MapLocation(
-          latitude: a.latitude + (b.latitude - a.latitude) * segT,
-          longitude: a.longitude + (b.longitude - a.longitude) * segT,
-        );
-      }
-      accum += segLengths[i];
-    }
-    return points.last;
   }
 
   Future<void> _refreshCornerVisibility(IwayMapController controller) async {
@@ -5366,7 +5209,6 @@ class IwayMapProvider extends BaseMapProvider {
       kept.add(feature);
     }
 
-    _visibleCornerFeatures = kept;
     for (final feature in kept) {
       feature['properties']['showTurnBubble'] = true;
     }
@@ -5428,110 +5270,6 @@ class IwayMapProvider extends BaseMapProvider {
     if (_allCornerFeatures.isEmpty && _floorChangeFeatures.isEmpty && !_startSignShown) return;
     final nextKey = _turnKey(_upcomingTurnFeature());
     if (nextKey != _visibleTurnKey || _startSignShown) await _refreshCornerVisibility(controller);
-  }
-
-  Future<Uint8List> _createShineIconBytes() async {
-    const double size = 44;
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    final center = const Offset(size / 2, size / 2);
-    final paint = Paint()
-      ..shader = RadialGradient(
-        colors: [Colors.white, Colors.white.withOpacity(0.0)],
-        stops: const [0.0, 1.0],
-      ).createShader(Rect.fromCircle(center: center, radius: size / 2));
-    canvas.drawCircle(center, size / 2, paint);
-    final img = await recorder.endRecording().toImage(size.toInt(), size.toInt());
-    final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
-    return byteData!.buffer.asUint8List();
-  }
-
-  Future<void> _loadShineImage(IwayMapController controller) async {
-    try {
-      final bytes = await _createShineIconBytes();
-      await _addImageSafe(controller, _kShineImageId, bytes);
-    } catch (e) {
-      print("_loadShineImage $e");
-    }
-  }
-
-  static const int _pathShineCount = 1;
-
-  /// Decorative "energy pulse" that travels along the drawn route. Each tick
-  /// rewrites a GeoJSON source, which makes MapLibre repaint the whole map —
-  /// so while it runs the map never goes idle. Measured on a moto g64: on its
-  /// own it holds a static navigation screen at ~25fps instead of letting it
-  /// rest. Kept ON (it's a wanted effect), but throttled: it runs at ~8fps and
-  /// stands completely down while the camera is moving (pan / nav follow), so
-  /// it never competes with the interaction that actually needs the frames.
-  /// Set false to drop it entirely.
-  bool pathShineEnabled = true;
-
-  // ~8fps: a soft glow reads as smooth motion well below 60fps, and every
-  // tick costs a full-map repaint, so this is as slow as it can look right.
-  static const Duration _kPathShineTick = Duration(milliseconds: 125);
-
-  void _ensurePathShineAnimation(IwayMapController controller) {
-    if (!pathShineEnabled) return;
-    if (_pathShineTimer != null) return;
-    _pathShineProgress = 0.0;
-    _pathShineTimer = Timer.periodic(_kPathShineTick, (timer) async {
-      if (!_isPolylineLayersEnabled) return;
-
-      // Purely cosmetic. While the camera is moving (guided-navigation follow,
-      // or a gesture) skip the source rewrite entirely — a native GeoJSON
-      // re-parse + relayout on the render thread every tick is exactly what
-      // makes the pan stutter. It resumes the moment the camera settles.
-      if (_cameraMovingNow) return;
-
-      // Per-tick advance, sized so the pulse covers the route in ~1.25s at the
-      // 125ms tick (0.1 * ~10 ticks/loop). Bump this to speed the pulse up.
-      _pathShineProgress += 0.10;
-      if (_pathShineProgress > 1.0) _pathShineProgress -= 1.0;
-
-      final activeLines = _lines.where((line) {
-        final isPath = line.properties?['path'] ?? line.id.toLowerCase().contains("path");
-        final style = line.properties?['style'];
-        final isGrey = line.properties?['isGreyOverlay'] ?? false;
-        return isPath && style == "solid" && !isGrey && line.points.length >= 2;
-      }).toList();
-
-      if (activeLines.isEmpty) {
-        timer.cancel();
-        _pathShineTimer = null;
-        return;
-      }
-
-      final features = <Map<String, dynamic>>[];
-      for (final line in activeLines) {
-        for (int i = 0; i < _pathShineCount; i++) {
-          final t = (_pathShineProgress + i / _pathShineCount) % 1.0;
-          final pos = _pointAlongPath(line.points, t);
-          features.add({
-            'type': 'Feature',
-            'geometry': {
-              'type': 'Point',
-              'coordinates': [pos.longitude, pos.latitude],
-            },
-            'properties': {},
-          });
-        }
-      }
-
-      try {
-        await controller.setGeoJsonSource(_pathShineSourceId, {
-          'type': 'FeatureCollection',
-          'features': features,
-        });
-      } catch (e) {
-        // Source may not exist yet mid style-reload; next tick retries.
-      }
-    });
-  }
-
-  void _stopPathShineAnimation() {
-    _pathShineTimer?.cancel();
-    _pathShineTimer = null;
   }
 
   @override
@@ -5847,30 +5585,6 @@ class IwayMapProvider extends BaseMapProvider {
     final String smallId = _animalSmallImageId(marker);
     if (_registeredSmallIconIds.contains(smallId)) return smallId;
     return marker.dotAssetPath ?? _kDotImageId;
-  }
-
-  /// Downscales [bytes] so its longest edge is at most [maxSize] px, encoding
-  /// the result back to PNG. Returns the original bytes unchanged if they're
-  /// already small enough — avoids pushing whatever resolution the source
-  /// photo happens to be up to the GPU.
-  Future<Uint8List> _resizeImageBytes(Uint8List bytes, int maxSize) async {
-    final codec = await ui.instantiateImageCodec(bytes);
-    final frame = await codec.getNextFrame();
-    final int width = frame.image.width;
-    final int height = frame.image.height;
-    if (width <= maxSize && height <= maxSize) return bytes;
-    final double scale = maxSize / (width > height ? width : height);
-    final int targetWidth = (width * scale).round().clamp(1, maxSize);
-    final int targetHeight = (height * scale).round().clamp(1, maxSize);
-    final resizedCodec = await ui.instantiateImageCodec(
-      bytes,
-      targetWidth: targetWidth,
-      targetHeight: targetHeight,
-    );
-    final resizedFrame = await resizedCodec.getNextFrame();
-    final byteData =
-        await resizedFrame.image.toByteData(format: ui.ImageByteFormat.png);
-    return byteData?.buffer.asUint8List() ?? bytes;
   }
 
   /// Source photo for an animal marker, fetched once per *photo* and already
@@ -7846,7 +7560,7 @@ class IwayMapProvider extends BaseMapProvider {
       );
 
   /// Which rooms get their name drawn: all, or while a route is highlighted
-  /// only those whose middle is in the bright area. A filter and not a property
+  /// only those whose middle is in the clear area. A filter and not a property
   /// of the rooms, so that a new route leaves the rooms' own data alone.
   List<Object> _roomNameFilter() =>
       _nameFilter(const ['any', ['has', 'label'], ['has', 'roofImage']]);
@@ -8625,12 +8339,6 @@ class IwayMapProvider extends BaseMapProvider {
         'features': [],
       });
 
-      await controller.addGeoJsonSource(_pathShineSourceId, {
-        'type': 'FeatureCollection',
-        'features': [],
-      });
-      await _loadShineImage(controller);
-
       // Normal polylines (NOT path) — bottom-most
       await controller.addLineLayer(
         _polylineSourceId,
@@ -8715,18 +8423,6 @@ class IwayMapProvider extends BaseMapProvider {
         ],
         enableInteraction: false,
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
-      );
-
-      // Moving shine that travels along the active path.
-      await _addSymbolLayerSafe(controller,
-        _pathShineSourceId,
-        _pathShineLayerId,
-        const SymbolLayerProperties(
-          iconImage: _kShineImageId,
-          iconSize: 2.5,
-          iconAllowOverlap: true,
-          iconIgnorePlacement: true,
-        ),
       );
 
       // Dashed path lines
@@ -9430,7 +9126,7 @@ class IwayMapProvider extends BaseMapProvider {
           await _awaitWebViewport(controller);
           await controller.animateCamera(
             CameraUpdate.newLatLngZoom(
-              LatLng(marker!.position.latitude, marker.position.longitude),
+              LatLng(marker.position.latitude, marker.position.longitude),
               18,
             ),
             duration: const Duration(milliseconds: 900),
@@ -9438,7 +9134,7 @@ class IwayMapProvider extends BaseMapProvider {
           // Brief hold so the eye settles on the animal before we pull back.
           await Future.delayed(const Duration(milliseconds: 450));
           // Phase 2: slow, eased pull-back that fits the whole enclosure.
-          await fitCameraToBounds(controller, bounds!);
+          await fitCameraToBounds(controller, bounds);
         } else if (marker != null && !zoomToMarkerOnSelect) {
           // Plain marker tap: select + enlarge in place, no camera move.
         } else if (bounds != null) {
@@ -9453,15 +9149,6 @@ class IwayMapProvider extends BaseMapProvider {
       print('Error selecting location: $e\n$stackTrace');
       selectedLocation = null;
     }
-  }
-
-  Future<void> _updatePolygonSelectionState(
-      IwayMapController controller,
-      String selectPolygonId,
-      bool isSelected,
-      ) async {
-    _updatePolygonSource(controller,
-        selectPolygonIds: isSelected ? {selectPolygonId} : null);
   }
 
   @override

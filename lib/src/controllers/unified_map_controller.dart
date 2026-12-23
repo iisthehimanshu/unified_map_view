@@ -558,7 +558,7 @@ class UnifiedMapController extends ChangeNotifier {
   /// [setIwayOptions] for the route alone.
   ///
   /// ```dart
-  /// controller.setRouteStyle(highlight: false);           // no dimming
+  /// controller.setRouteStyle(highlight: false);           // nothing covered
   /// controller.setRouteStyle(dots: false);                // plain blue line
   /// controller.setRouteStyle(highlight: true, highlightDim: 0.3);
   /// ```

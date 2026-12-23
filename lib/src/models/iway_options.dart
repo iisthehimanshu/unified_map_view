@@ -51,11 +51,11 @@ class IwayGestures {
 /// setting; see `UnifiedMapController.setRouteStyle` to change it live.
 @immutable
 class IwayRouteStyle {
-  /// Whether the area around the route stays bright while the rest of the map
-  /// dims.
+  /// Whether the rest of the map is covered while the area around the route
+  /// stays clear.
   final bool? highlight;
 
-  /// How far from the route, in metres, the map stays bright.
+  /// How far from the route, in metres, the map stays clear.
   final double? highlightRadius;
 
   /// How strongly the rest of the map is covered with [highlightColor], 0 (not
@@ -66,7 +66,7 @@ class IwayRouteStyle {
   /// black darkens it.
   final String? highlightColor;
 
-  /// Whether markers and room names outside the bright area are hidden.
+  /// Whether markers and room names outside the clear area are hidden.
   final bool? highlightHidesMarkers;
 
   /// Whether white dots are drawn along the route.
@@ -249,7 +249,7 @@ class IwaySignStyle {
 ///     doubleTapZoom: true
 ///   route:
 ///     highlight: true           # dim the map away from the route
-///     highlightRadius: 6        # metres around the route that stay bright
+///     highlightRadius: 6        # metres around the route that stay clear
 ///     highlightDim: 0.5         # 0..1, how strongly the rest is covered
 ///     highlightColor: "#FFFFFF" # with this: white fades, black darkens
 ///     highlightHidesMarkers: true  # no markers or room names out there
