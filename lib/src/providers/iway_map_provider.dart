@@ -3,8 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:unified_map_view/src/utils/perf_trace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -4935,15 +4934,6 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  /// The fill colour that makes a layer over the whole map look like [hex] at
-  /// [opacity]. iway_indoor_map's Android view gets see-through where a fill
-  /// is, so the white behind it adds to the colour; this takes that off again.
-  /// To be dropped when the package blends its fills without that.
-  String _washColor(String hex, double opacity) =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-          ? colorOverSeeThroughFill(hex, opacity)
-          : hex;
-
   final String _routeOverlaySourceId = 'route-overlay-source';
   final String _routeOverlayLayerId = 'route-overlay-layer';
   Future<void> _routeOverlayDrawn = Future.value();
@@ -4979,8 +4969,7 @@ class IwayMapProvider extends BaseMapProvider {
         _routeOverlaySourceId,
         _routeOverlayLayerId,
         FillLayerProperties(
-          fillColor: _washColor(
-              _hexOr(_routeStyle.highlightColor, '#FFFFFF'), _routeStyle.highlightDim ?? 0.5),
+          fillColor: _hexOr(_routeStyle.highlightColor, '#FFFFFF'),
           fillOpacity: _routeStyle.highlightDim ?? 0.5,
         ),
         enableInteraction: false,
@@ -9669,7 +9658,7 @@ class IwayMapProvider extends BaseMapProvider {
     await controller.addFillLayer(
       _polygonSourceId,
       _mapFadeLayerId,
-      FillLayerProperties(fillColor: _washColor('#FFFFFF', 0.5), fillOpacity: 0.5),
+      const FillLayerProperties(fillColor: '#FFFFFF', fillOpacity: 0.5),
       filter: [
         "all",
         ["to-boolean", ["get", "boundary"]],

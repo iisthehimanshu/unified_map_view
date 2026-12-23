@@ -188,15 +188,3 @@ List<Point<double>> _simplified(List<Point<double>> outline, double tolerance) {
       if (keep[i]) outline[i],
   ];
 }
-
-/// [hex] (`#rrggbb`) less the white that shows through a view whose alpha a
-/// fill of [opacity] lowers from 1 to 1 - opacity + opacity².
-String colorOverSeeThroughFill(String hex, double opacity) {
-  final value = int.parse(hex.substring(1), radix: 16);
-  final white = 255 * (1 - opacity);
-  final channels = [
-    for (final shift in [16, 8, 0])
-      (((value >> shift) & 255) - white).round().clamp(0, 255),
-  ];
-  return '#${channels.map((c) => c.toRadixString(16).padLeft(2, '0')).join()}';
-}

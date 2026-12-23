@@ -63,18 +63,6 @@ void main() {
     expect(outsideOfLines(routes['bends']!, 6), hasLength(1));
   });
 
-  test('a white wash comes out as strong as asked over a white background', () {
-    for (final opacity in [0.3, 0.5, 0.8]) {
-      final fill = int.parse(
-          colorOverSeeThroughFill('#FFFFFF', opacity).substring(5), radix: 16);
-      for (final map in [0, 130, 255]) {
-        final alpha = opacity * opacity + 1 - opacity;
-        final shown = fill * opacity + map * (1 - opacity) + 255 * (1 - alpha);
-        expect(shown, closeTo(255 * opacity + map * (1 - opacity), 1));
-      }
-    }
-  });
-
   test('nothing without a route or a radius', () {
     expect(outsideOfLines([], 6), isEmpty);
     expect(outsideOfLines([[at(0, 0)]], 0), isEmpty);
