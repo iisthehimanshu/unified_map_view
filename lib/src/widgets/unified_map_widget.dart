@@ -25,7 +25,13 @@ class UnifiedMapWidget extends StatelessWidget {
       builder: (context, child) {
         return Padding(
           padding: padding,
-          child : controller.currentProviderImplementation.buildMap(config: controller.config, context: context, onCameraMove: onCameraMove),
+          // The user takes the map: the route preview lets go of it.
+          child: Listener(
+            onPointerDown: (_) => controller.stopPathPreview(byTouch: true),
+            onPointerSignal: (_) => controller.stopPathPreview(byTouch: true),
+            onPointerPanZoomStart: (_) => controller.stopPathPreview(byTouch: true),
+            child: controller.currentProviderImplementation.buildMap(config: controller.config, context: context, onCameraMove: onCameraMove),
+          ),
         );
       },
     );

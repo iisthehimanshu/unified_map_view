@@ -69,6 +69,9 @@ class IwayRouteStyle {
   /// Whether markers and room names outside the clear area are hidden.
   final bool? highlightHidesMarkers;
 
+  /// Whether the camera moves along a new route once, from start to end.
+  final bool? preview;
+
   /// Whether white dots are drawn along the route.
   final bool? dots;
 
@@ -98,6 +101,7 @@ class IwayRouteStyle {
     this.highlightDim,
     this.highlightColor,
     this.highlightHidesMarkers,
+    this.preview,
     this.dots,
     this.dotSpeed,
     this.dotColor,
@@ -115,6 +119,7 @@ class IwayRouteStyle {
         highlightDim: other?.highlightDim ?? highlightDim,
         highlightColor: other?.highlightColor ?? highlightColor,
         highlightHidesMarkers: other?.highlightHidesMarkers ?? highlightHidesMarkers,
+        preview: other?.preview ?? preview,
         dots: other?.dots ?? dots,
         dotSpeed: other?.dotSpeed ?? dotSpeed,
         dotColor: other?.dotColor ?? dotColor,
@@ -253,6 +258,7 @@ class IwaySignStyle {
 ///     highlightDim: 0.5         # 0..1, how strongly the rest is covered
 ///     highlightColor: "#FFFFFF" # with this: white fades, black darkens
 ///     highlightHidesMarkers: true  # no markers or room names out there
+///     preview: true             # the camera moves along a new route once
 ///     dots: true                # white dots along the route
 ///     dotSpeed: 1.1             # 0 = still
 ///     dotColor: "#FFFFFF"
@@ -467,7 +473,7 @@ class IwayOptions {
     IwayRouteStyle? route;
     final r = section('route');
     if (r != null) {
-      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightColor', 'highlightHidesMarkers', 'dots', 'dotSpeed', 'dotColor',
+      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightColor', 'highlightHidesMarkers', 'preview', 'dots', 'dotSpeed', 'dotColor',
         'color', 'width', 'edgeColor', 'edgeWidth', 'hideBehindWalls'}, 'iway.route.');
       route = IwayRouteStyle(
         highlight: flag(r['highlight'], 'route.highlight'),
@@ -476,6 +482,7 @@ class IwayOptions {
         highlightDim: number(r['highlightDim'], 'route.highlightDim')?.clamp(0.0, 1.0),
         highlightColor: color(r['highlightColor'], 'route.highlightColor'),
         highlightHidesMarkers: flag(r['highlightHidesMarkers'], 'route.highlightHidesMarkers'),
+        preview: flag(r['preview'], 'route.preview'),
         dots: flag(r['dots'], 'route.dots'),
         dotSpeed: number(r['dotSpeed'], 'route.dotSpeed'),
         dotColor: color(r['dotColor'], 'route.dotColor'),

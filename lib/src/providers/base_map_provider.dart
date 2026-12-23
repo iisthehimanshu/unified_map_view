@@ -132,6 +132,15 @@ abstract class BaseMapProvider {
   /// Animate camera to location
   Future<void> animateCamera(dynamic controller, MapLocation location, double zoom, {double? bearing, double? tilt, Duration? duration});
 
+  /// Moves the camera along [points], the drawn route, from start to end.
+  /// Completes with whether it got there: false when it was stopped, or for
+  /// providers without a preview, which inherit this no-op.
+  Future<bool> previewPath(dynamic controller, List<MapLocation> points) async => false;
+
+  /// Ends [previewPath] where it is. [byTouch]: the user took the map, so it
+  /// also stays in 3D instead of going back to how it was.
+  void stopPathPreview({bool byTouch = false}) {}
+
   /// Set content insets so camera operations center on the unobstructed part
   /// of the viewport (e.g. the area not covered by bottom panels).
   /// Providers without native support inherit this no-op.

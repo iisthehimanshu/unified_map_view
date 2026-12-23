@@ -946,6 +946,9 @@ class AnnotationController{
     return points;
   }
 
+  /// The path on the drawn floor, in walking order.
+  List<MapLocation> get drawnPath => List.of(_pathPoints);
+
   Future<void> fitPathInScreen() async {
     await _unifiedMapController.fitBoundsToGeoJson(
       allPoint: _pathPoints,

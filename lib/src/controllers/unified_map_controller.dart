@@ -273,6 +273,7 @@ class UnifiedMapController extends ChangeNotifier {
 
   /// Move camera to a specific location
   Future<void> moveCamera(MapLocation location, {double? zoom}) async {
+    stopPathPreview();
     if (_currentMapController == null){
       print("_currentMapController is null when trying moveCamera");
       return;
@@ -285,22 +286,26 @@ class UnifiedMapController extends ChangeNotifier {
   }
 
   Future<void> zoom({double zoom = 1.0}) async {
+    stopPathPreview();
     if (_currentMapController == null) return;
     await currentProviderImplementation.zoom(_currentMapController, zoom: zoom);
   }
 
   Future<void> zoomTo(double zoom) async {
+    stopPathPreview();
     if (_currentMapController == null) return;
     await currentProviderImplementation.zoomTo(_currentMapController, zoom);
   }
 
   Future<void> fitCameraToLine(GeoJsonPolyline polyline) async {
+    stopPathPreview();
     if (_currentMapController == null) return;
     await currentProviderImplementation.fitCameraToLine(_currentMapController, polyline);
   }
 
   /// Animate camera to a specific location
   Future<void> animateCamera(MapLocation location, {double? zoom, double? bearing, double? tilt, Duration? duration}) async {
+    stopPathPreview();
     // StackTrace.current is expensive to capture and format under dart2js, and
     // this sits on a hot path. Native keeps the trace.
     if (!kIsWeb) print("animateCamera ${StackTrace.current}");
@@ -328,6 +333,7 @@ class UnifiedMapController extends ChangeNotifier {
 
   /// Animate camera to a fit bound
   Future<void> fitCameraToBounds(CameraBound bound) async {
+    stopPathPreview();
     if (_currentMapController == null) return;
     await currentProviderImplementation.fitCameraToBounds(
       _currentMapController,
@@ -567,6 +573,7 @@ class UnifiedMapController extends ChangeNotifier {
     double? highlightRadius,
     double? highlightDim,
     String? highlightColor,
+    bool? preview,
     bool? dots,
     double? dotSpeed,
     String? dotColor,
@@ -582,6 +589,7 @@ class UnifiedMapController extends ChangeNotifier {
           highlightRadius: highlightRadius,
           highlightDim: highlightDim,
           highlightColor: highlightColor,
+          preview: preview,
           dots: dots,
           dotSpeed: dotSpeed,
           dotColor: dotColor,
@@ -1103,6 +1111,7 @@ class UnifiedMapController extends ChangeNotifier {
   }
 
   Future<void> toggle3DView() async {
+    stopPathPreview();
     await currentProviderImplementation.toggle3DView(_currentMapController);
     notifyListeners();
   }
@@ -1187,6 +1196,7 @@ class UnifiedMapController extends ChangeNotifier {
   }
 
   Future<void> clearPath() async {
+    stopPathPreview();
     _annotationController.clearPath();
     // Lift the fade whenever one could be up. Deliberately NOT gated on the
     // current toggle: a host that turns the toggle off while a faded path is
@@ -1196,6 +1206,7 @@ class UnifiedMapController extends ChangeNotifier {
   }
 
   Future<void> annotatePath({required List<String> bids, required int sourceFloor, bool isTour = false}) async {
+    stopPathPreview();
     deSelectLocation();
     _annotationController.isTourPath = isTour;
     if (mapFadeOnPath) {
@@ -1237,6 +1248,21 @@ class UnifiedMapController extends ChangeNotifier {
     await _annotationController.resetPathColoring(color: color);
     notifyListeners();
   }
+
+  /// Moves the camera along the drawn path, from start to end, then shows all
+  /// of it. Any other camera call, a touch on the map or clearing the path ends
+  /// it. Completes when it is over; does nothing on providers without it, or
+  /// with [IwayRouteStyle.preview] off.
+  Future<void> previewPath() async {
+    if (_currentMapController == null) return;
+    final arrived = await currentProviderImplementation.previewPath(
+        _currentMapController, _annotationController.drawnPath);
+    if (arrived) await fitPathInScreen();
+  }
+
+  /// Ends [previewPath]; see [BaseMapProvider.stopPathPreview].
+  void stopPathPreview({bool byTouch = false}) =>
+      currentProviderImplementation.stopPathPreview(byTouch: byTouch);
 
   Future<void> fitPathInScreen() async {
     await _annotationController.fitPathInScreen();

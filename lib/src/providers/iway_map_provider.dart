@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:unified_map_view/src/utils/perf_trace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -19,6 +20,7 @@ import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
 import '../utils/route_overlay.dart';
+import '../utils/route_preview.dart';
 import '../utils/route_proximity.dart';
 import '../utils/section_tint.dart';
 import '../enums/Theme.dart';
@@ -114,6 +116,7 @@ class IwayMapProvider extends BaseMapProvider {
       highlightDim: 0.5, // 0..1, how strongly the rest is covered
       highlightColor: '#FFFFFF', // with this: white fades, black darkens
       highlightHidesMarkers: true, // no markers or room names out there
+      preview: true, // the camera moves along a new route once
       dots: true,
       dotSpeed: 1.1, // 0 = still
       dotColor: '#FFFFFF',
@@ -1141,6 +1144,7 @@ class IwayMapProvider extends BaseMapProvider {
             }
           },
           onCameraIdle: () async {
+            if (_previewTicker != null) return _refreshSignsInPreview();
             if (_controller != null) {
               try {
                 if (_allCornerFeatures.isNotEmpty ||
@@ -1311,6 +1315,122 @@ class IwayMapProvider extends BaseMapProvider {
         duration: effectiveDuration,
       );
     }
+  }
+
+  /// Bumped by every start and stop of a preview, so an older one ends.
+  int _previewRun = 0;
+
+  /// Moves the camera while a preview runs.
+  Ticker? _previewTicker;
+
+  /// Whether the running preview switched the map to 3D; null while none runs.
+  bool? _previewSet3D;
+  Completer<void>? _previewEnd;
+  void Function()? _previewTouchListener;
+
+  @override
+  Future<bool> previewPath(dynamic controller, List<MapLocation> points) async {
+    if (controller is! IwayMapController || _routeStyle.preview == false) return false;
+    stopPathPreview();
+    final preview = RoutePreview(points);
+    if (preview.length < 5) return false;
+    final run = _previewRun;
+    final set3D = _previewSet3D = !_config.immersive;
+    final end = _previewEnd = Completer<void>();
+    _previewTouchListener = listenForMapTouch(() => stopPathPreview(byTouch: true));
+    // Whichever comes first: the time is over, or the preview is stopped.
+    Future<bool> goesOnAfter(Duration time) async {
+      await Future.any([Future.delayed(time), end.future]);
+      return run == _previewRun;
+    }
+
+    // The map's zoom counts the screen's own pixels: a denser screen needs more.
+    final zoom = preview.zoom +
+        log(ui.PlatformDispatcher.instance.views.first.devicePixelRatio) / ln2;
+    CameraUpdate cameraAt(double t) {
+      final pose = preview.poseAt(t);
+      return CameraUpdate.newCameraPosition(CameraPosition(
+        target: LatLng(pose.location.latitude, pose.location.longitude),
+        zoom: zoom,
+        bearing: pose.bearing,
+        tilt: _iwayOptions.tilt3D ?? 45,
+      ));
+    }
+
+    try {
+      await _awaitWebViewport(controller);
+      if (run != _previewRun) return false;
+      if (set3D) await set3DViewEnabled(controller, isEnabled: true);
+      if (run != _previewRun) return false;
+      const approach = Duration(milliseconds: 1200);
+      await controller.animateCamera(cameraAt(0), duration: approach);
+      if (!await goesOnAfter(approach)) return false;
+
+      final total = preview.duration.inMicroseconds;
+      var sending = false;
+      _previewTicker = Ticker((elapsed) {
+        // The last position is still on its way: leave this one out.
+        if (sending) return;
+        sending = true;
+        controller
+            .moveCamera(cameraAt(elapsed.inMicroseconds / total))
+            .catchError((_) => null)
+            .whenComplete(() => sending = false);
+      })
+        ..start();
+      if (!await goesOnAfter(preview.duration + const Duration(milliseconds: 600))) {
+        return false;
+      }
+      _endPreview();
+      if (set3D) {
+        await set3DViewEnabled(controller, isEnabled: false);
+        // The next camera move would stop the map halfway to flat.
+        await Future.delayed(const Duration(milliseconds: 450));
+      }
+      return run + 1 == _previewRun;
+    } catch (e) {
+      print('route preview failed: $e');
+      if (run == _previewRun) stopPathPreview();
+      return false;
+    }
+  }
+
+  @override
+  void stopPathPreview({bool byTouch = false}) {
+    final set3D = _previewSet3D;
+    if (set3D == null) {
+      _previewRun++; // one that is just showing the whole path
+      return;
+    }
+    _endPreview();
+    final controller = _controller;
+    if (!set3D || byTouch || controller == null) return;
+    unawaited(set3DViewEnabled(controller, isEnabled: false));
+    // At once: whoever stopped the preview moves the camera next, which would
+    // stop the map halfway to flat.
+    unawaited(controller.moveCamera(CameraUpdate.tiltTo(0)));
+  }
+
+  void _endPreview() {
+    _previewRun++;
+    _previewSet3D = null;
+    _previewTicker?.dispose();
+    _previewTicker = null;
+    _previewTouchListener?.call();
+    _previewTouchListener = null;
+    _previewEnd?.complete();
+    _previewEnd = null;
+  }
+
+  DateTime _previewSignsDrawn = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Every step of a preview reports the camera as settled. Only the route's
+  /// signs follow it, now and then; the rest waits for the end.
+  void _refreshSignsInPreview() {
+    final now = DateTime.now();
+    if (_controller == null || now.difference(_previewSignsDrawn).inMilliseconds < 500) return;
+    _previewSignsDrawn = now;
+    unawaited(_refreshCornerVisibility(_controller!).catchError((_) {}));
   }
 
   @override
@@ -9362,6 +9482,7 @@ class IwayMapProvider extends BaseMapProvider {
 
   @override
   void dispose() {
+    _endPreview();
     _markerSourcesReady = false;
     _isCircleLayersEnabled = false;
     _compassSub?.cancel();

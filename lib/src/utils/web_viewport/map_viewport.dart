@@ -17,3 +17,9 @@ enum MapViewportState {
 /// MapLibre controller does not expose it. See the provider's
 /// `_awaitWebViewport` for why camera updates need it.
 MapViewportState mapViewportState() => impl.mapViewportState();
+
+/// Web only: calls [onTouch] when the user presses or scrolls on the map,
+/// which takes its own pointer events there and shows Flutter none. Returns
+/// what ends it.
+void Function() listenForMapTouch(void Function() onTouch) =>
+    impl.listenForMapTouch(onTouch);
