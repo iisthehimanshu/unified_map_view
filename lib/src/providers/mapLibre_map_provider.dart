@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:unified_map_view/src/utils/perf_trace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -1609,7 +1609,42 @@ class MaplibreMapProvider extends BaseMapProvider {
   _ZoomTiers? _tiers;
 
   /// [_tiers], or the host's values over a placeholder venue before then.
-  _ZoomTiers get _zoomTiers => _tiers ?? _deriveTiers(null);
+  _ZoomTiers get _zoomTiers {
+    final t = _tiers ?? _deriveTiers(null);
+    final selected = selectedLocation;
+    if (selected == null) return t;
+    final id = (selected.polygon?.id ?? selected.marker?.id) as String;
+    final type = (selected.polygon?.properties?['type'] ??
+            selected.marker?.properties?['type'])
+        ?.toString()
+        .toLowerCase();
+    const never = _kNeverReachedZoom;
+    if (type == 'boundary') {
+      return _isCampusFeature(id)
+          ? t
+          : (section: t.section, building: t.building, campus: never);
+    }
+    return (
+      section: type == 'section' ? t.section : never,
+      building: never,
+      campus: never,
+    );
+  }
+
+  static const double _kNeverReachedZoom = 1.0;
+
+  @visibleForTesting
+  ({double section, double building, double campus}) get zoomTiersInForce =>
+      _zoomTiers;
+
+  void _setSelectedLocation(
+      MapLibreMapController controller, SelectedLocation? selection) {
+    final before = _zoomTiers;
+    selectedLocation = selection;
+    if (_zoomTiers == before) return;
+    _pushZoomTiers(controller)
+        .catchError((Object e) => print('zoom tiers for selection failed: $e'));
+  }
 
   /// The three edges for a venue whose boundaries fit on screen at [fitZoom].
   /// Host overrides win; the order section >= building >= campus is enforced
@@ -7159,6 +7194,38 @@ class MaplibreMapProvider extends BaseMapProvider {
     print('zoom tiers: $_zoomTiers (campus $campusBuildingId, '
         '${_hasCampus ? 'has' : 'no'} campus boundary)');
 
+    await _pushZoomTiers(controller);
+
+    // The venue is now genuinely on screen: polygons pushed, tiers applied,
+    // marker layers retuned. This is the point hosts need in order to aim the
+    // camera at something — the style-loaded and map-created callbacks both
+    // fire many seconds earlier, at which point a camera move lands on tiles
+    // that have not drawn.
+    // Release anything waiting on the venue being drawn (deferred marker work,
+    // and the host's deep-link camera focus) before invoking the host callback,
+    // so a throwing host handler cannot strand those waiters forever.
+    if (!_venueRenderedCompleter.isCompleted) {
+      _venueRenderedCompleter.complete();
+    }
+    try {
+      _onVenueRenderedCb?.call();
+    } catch (e) {
+      print('onVenueRendered handler threw: $e');
+    }
+  }
+
+  Future<void>? _tierPushChain;
+
+  Future<void> _pushZoomTiers(MapLibreMapController controller) {
+    final next = (_tierPushChain ?? Future<void>.value())
+        .then((_) => _pushZoomTiersOnce(controller));
+    _tierPushChain = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _pushZoomTiersOnce(MapLibreMapController controller) async {
+    if (!_isClusteringEnabled) return;
+
     await _addZoneLabelLayers(controller);
 
     // Fill-extrusion layers only change by being rebuilt, and the policy chain
@@ -7197,23 +7264,6 @@ class MaplibreMapProvider extends BaseMapProvider {
     // The section edge may have moved past the camera: re-check which side
     // the mixed marker layers' sectioned markers belong on.
     await _syncSectionedMarkerFilter(controller, controller.cameraPosition?.zoom);
-
-    // The venue is now genuinely on screen: polygons pushed, tiers applied,
-    // marker layers retuned. This is the point hosts need in order to aim the
-    // camera at something — the style-loaded and map-created callbacks both
-    // fire many seconds earlier, at which point a camera move lands on tiles
-    // that have not drawn.
-    // Release anything waiting on the venue being drawn (deferred marker work,
-    // and the host's deep-link camera focus) before invoking the host callback,
-    // so a throwing host handler cannot strand those waiters forever.
-    if (!_venueRenderedCompleter.isCompleted) {
-      _venueRenderedCompleter.complete();
-    }
-    try {
-      _onVenueRenderedCb?.call();
-    } catch (e) {
-      print('onVenueRendered handler threw: $e');
-    }
   }
 
   /// (Re-)adds the section, building and campus label layers.
@@ -7941,10 +7991,13 @@ class MaplibreMapProvider extends BaseMapProvider {
         return;
       }
 
-      selectedLocation = SelectedLocation(
-        polyID: polyIDInsideMarker,
-        polygon: polygon,
-        marker: marker,
+      _setSelectedLocation(
+        controller,
+        SelectedLocation(
+          polyID: polyIDInsideMarker,
+          polygon: polygon,
+          marker: marker,
+        ),
       );
 
       // 1. Kick off visual updates immediately for tap feedback.
@@ -8085,7 +8138,7 @@ class MaplibreMapProvider extends BaseMapProvider {
       }
     } catch (e, stackTrace) {
       print('Error selecting location: $e\n$stackTrace');
-      selectedLocation = null;
+      _setSelectedLocation(controller, null);
     }
   }
 
@@ -8109,11 +8162,11 @@ class MaplibreMapProvider extends BaseMapProvider {
 
     final polyID = selectedLocation!.polyID;
     if (polyID.isEmpty) {
-      selectedLocation = null;
+      _setSelectedLocation(controller, null);
       return;
     }
 
-    selectedLocation = null;
+    _setSelectedLocation(controller, null);
 
     try {
       await _updatePolygonSource(controller, selectPolygonIds: null);

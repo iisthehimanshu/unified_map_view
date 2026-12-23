@@ -143,6 +143,16 @@ names: the three label layers are stacked in that order above every landmark
 layer (MapLibre places symbol layers top-down). Each label layer is only placed
 within its own tier, so a hidden label never knocks out a landmark.
 
+While something is selected, no tier above its own type appears, however far the
+map zooms out. The normal tiers return on `deSelectLocation`.
+
+| Selected | Never drawn while selected |
+|---|---|
+| room or any other landmark | sections, building patches, campus patch |
+| section | building patches, campus patch |
+| building (`Boundary`) | campus patch |
+| campus (`Boundary`) | nothing held back |
+
 A venue with no campus boundary (no `Boundary` on `campusBuildingId`) has
 nothing to take over from the building patches below `campusPatchZoom`, so
 they and their names stay drawn at every zoom below `buildingPatchZoom`;
