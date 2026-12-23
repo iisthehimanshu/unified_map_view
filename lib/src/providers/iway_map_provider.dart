@@ -20,6 +20,7 @@ import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/geoJson/predefined_markers.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
+import '../utils/route_proximity.dart';
 import '../utils/section_tint.dart';
 import '../enums/Theme.dart';
 import '../VenueManager/VenueData.dart';
@@ -112,7 +113,8 @@ class IwayMapProvider extends BaseMapProvider {
     route: IwayRouteStyle(
       highlight: true,
       highlightRadius: 6, // metres around the route that stay bright
-      highlightDim: 0.45, // 0..1, how dark the rest gets
+      highlightDim: 0.62, // 0..1, how dark the rest gets
+      highlightHidesMarkers: true, // no markers or room names out there
       dots: true,
       dotSpeed: 1.1, // 0 = still
       dotColor: '#FFFFFF',
@@ -2631,7 +2633,11 @@ class IwayMapProvider extends BaseMapProvider {
       // rotation source carries the user puck, which is not host content and
       // must never be filtered away.
       final visible = sourceID == _clusterSourceId
-          ? symbols.where(_passesMarkerTypeFilter).toList(growable: false)
+          ? symbols
+              .where((m) =>
+                  _passesMarkerTypeFilter(m) &&
+                  (m.id == selectedMarkerId || _markerInHighlight(m)))
+              .toList(growable: false)
           : symbols;
 
       // Diagnostic for the type filter. Deliberately does NOT report
@@ -2912,7 +2918,9 @@ class IwayMapProvider extends BaseMapProvider {
                 // resurrect a marker the host has since hidden.
                 final refreshed = sourceID == _clusterSourceId
                     ? snapshot
-                        .where(_passesMarkerTypeFilter)
+                        .where((m) =>
+                            _passesMarkerTypeFilter(m) &&
+                            (m.id == selectedMarkerId || _markerInHighlight(m)))
                         .toList(growable: false)
                     : snapshot;
                 if (sourceID == _clusterSourceId) {
@@ -3725,6 +3733,8 @@ class IwayMapProvider extends BaseMapProvider {
     if (_isFurnitureLayerEnabled && _furnitureItems.isNotEmpty) await _updateFurnitureSource(controller);
     // The logo on the outer walls of wallLogosByRoomName (pushed only when it moves).
     await _updateWallLogos(controller);
+    // Another floor's rooms: which of them are near the route changed too.
+    await _refreshRoomNameFilter(controller);
   }
 
   // ---------------------------------------------------------------------------
@@ -4857,6 +4867,60 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
+  /// The lines the map stays bright around, when nothing is to be drawn away
+  /// from them (the same lines as [_pathOutlineLayerId]'s); empty otherwise.
+  List<List<MapLocation>> _highlightedRoutes() {
+    final style = _routeStyle;
+    if (style.highlight == false ||
+        style.highlightHidesMarkers == false ||
+        (style.highlightRadius ?? 0) <= 0) {
+      return const [];
+    }
+    return [
+      for (final line in _lines)
+        if ((line.properties?['path'] ?? line.id.toLowerCase().contains('path')) == true &&
+            line.properties?['style'] == 'solid' &&
+            line.properties?['isGreyOverlay'] != true &&
+            line.points.isNotEmpty)
+          line.points,
+    ];
+  }
+
+  /// Whether [marker] is drawn while a route is highlighted: it is in the
+  /// bright area, or is the destination, forced visible, or names a section or
+  /// the venue (drawn only when zoomed far out).
+  bool _markerInHighlight(GeoJsonMarker marker) {
+    final routes = _highlightedRoutes();
+    if (routes.isEmpty || _isNamedDestination(marker)) return true;
+    final type = marker.properties?['type']?.toString().toLowerCase();
+    if (type == 'section' || type == 'sub section' || type == 'boundary') return true;
+    if (_overlapOverrideIds.any((id) => marker.id.contains(id))) return true;
+    return isNearLines(marker.position, routes, _routeStyle.highlightRadius ?? 0);
+  }
+
+  /// The highlight the markers were last drawn for.
+  String _highlightSignature = '';
+
+  /// Draws the markers and room names again when the highlighted area changed.
+  Future<void> _refreshHighlightContents(IwayMapController controller) async {
+    final routes = _highlightedRoutes();
+    final signature = routes.isEmpty
+        ? ''
+        : '${_routeStyle.highlightRadius}|${routes.map((r) => r.map((p) => '${p.latitude},${p.longitude}').join(' ')).join('|')}';
+    if (signature == _highlightSignature) return;
+    _highlightSignature = signature;
+    try {
+      await _refreshRoomNameFilter(controller);
+      if (_isClusteringEnabled) {
+        await setGeoJsonSource(controller, _symbols, _clusterSourceId,
+            selectedMarkerId: selectedLocation?.marker?.id,
+            scheduleSettleRepushes: false);
+      }
+    } catch (e) {
+      print('highlight markers failed: $e');
+    }
+  }
+
   /// Bumped by every [_updatePolylineSource] call; see the corner pass there.
   int _cornerPass = 0;
 
@@ -4937,6 +5001,7 @@ class IwayMapProvider extends BaseMapProvider {
         "features": features,
       },
     );
+    unawaited(_refreshHighlightContents(controller));
 
     // The corner pass below only reads solid, non-grey path lines. Build a
     // cheap signature of exactly those and skip the whole pass (segment walk +
@@ -7722,7 +7787,45 @@ class IwayMapProvider extends BaseMapProvider {
         textOpacity: _roomLabelOpacity(op),
       );
 
+  /// Which rooms get their name drawn: all, or while a route is highlighted
+  /// only those whose middle is in the bright area. A filter and not a property
+  /// of the rooms, so that a new route leaves the rooms' own data alone.
+  List<Object> _roomNameFilter() {
+    const named = ['any', ['has', 'label'], ['has', 'roofImage']];
+    final routes = _highlightedRoutes();
+    if (routes.isEmpty) return named;
+    final near = [
+      for (final p in _polygons)
+        if (p.points.length >= 3 &&
+            isNearLines(
+                MapLocation(
+                    latitude: p.points.map((q) => q.latitude).reduce((a, b) => a + b) / p.points.length,
+                    longitude: p.points.map((q) => q.longitude).reduce((a, b) => a + b) / p.points.length),
+                routes, _routeStyle.highlightRadius ?? 0))
+          p.id,
+    ];
+    return ['all', named, ['in', ['get', 'id'], ['literal', near]]];
+  }
+
+  /// The room-name filter last sent, to send only changes.
+  String? _roomNameFilterJson;
+
+  Future<void> _refreshRoomNameFilter(IwayMapController controller) async {
+    if (!_isPolygonLayersEnabled) return;
+    final filter = _roomNameFilter();
+    final json = jsonEncode(filter);
+    if (json == _roomNameFilterJson) return;
+    _roomNameFilterJson = json;
+    try {
+      await controller.setFilter(_roomNameLayerId, filter);
+    } catch (e) {
+      _roomNameFilterJson = null;
+      print('room name filter failed: $e');
+    }
+  }
+
   Future<void> _addRoomNameLayer(IwayMapController controller) async {
+    _roomNameFilterJson = null;
     try {
       await controller.removeLayer(_roomNameLayerId);
     } catch (_) {}
@@ -7730,7 +7833,7 @@ class IwayMapProvider extends BaseMapProvider {
       _polygonSourceId,
       _roomNameLayerId,
       _layerProps(_roomNameLayerId, _roomNameLayerProps),
-      filter: ['any', ['has', 'label'], ['has', 'roofImage']],
+      filter: _roomNameFilter(),
       enableInteraction: false,
     );
   }

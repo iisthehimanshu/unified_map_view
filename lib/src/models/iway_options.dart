@@ -61,6 +61,9 @@ class IwayRouteStyle {
   /// How dark the rest of the map gets, 0 (not at all) to 1 (black).
   final double? highlightDim;
 
+  /// Whether markers and room names outside the bright area are hidden.
+  final bool? highlightHidesMarkers;
+
   /// Whether white dots are drawn along the route.
   final bool? dots;
 
@@ -88,6 +91,7 @@ class IwayRouteStyle {
     this.highlight,
     this.highlightRadius,
     this.highlightDim,
+    this.highlightHidesMarkers,
     this.dots,
     this.dotSpeed,
     this.dotColor,
@@ -103,6 +107,7 @@ class IwayRouteStyle {
         highlight: other?.highlight ?? highlight,
         highlightRadius: other?.highlightRadius ?? highlightRadius,
         highlightDim: other?.highlightDim ?? highlightDim,
+        highlightHidesMarkers: other?.highlightHidesMarkers ?? highlightHidesMarkers,
         dots: other?.dots ?? dots,
         dotSpeed: other?.dotSpeed ?? dotSpeed,
         dotColor: other?.dotColor ?? dotColor,
@@ -238,7 +243,8 @@ class IwaySignStyle {
 ///   route:
 ///     highlight: true           # dim the map away from the route
 ///     highlightRadius: 6        # metres around the route that stay bright
-///     highlightDim: 0.45        # 0..1, how dark the rest gets
+///     highlightDim: 0.62        # 0..1, how dark the rest gets
+///     highlightHidesMarkers: true  # no markers or room names out there
 ///     dots: true                # white dots along the route
 ///     dotSpeed: 1.1             # 0 = still
 ///     dotColor: "#FFFFFF"
@@ -453,13 +459,14 @@ class IwayOptions {
     IwayRouteStyle? route;
     final r = section('route');
     if (r != null) {
-      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'dots', 'dotSpeed', 'dotColor',
+      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightHidesMarkers', 'dots', 'dotSpeed', 'dotColor',
         'color', 'width', 'edgeColor', 'edgeWidth', 'hideBehindWalls'}, 'iway.route.');
       route = IwayRouteStyle(
         highlight: flag(r['highlight'], 'route.highlight'),
         highlightRadius: number(r['highlightRadius'], 'route.highlightRadius')
             ?.clamp(0.0, double.infinity),
         highlightDim: number(r['highlightDim'], 'route.highlightDim')?.clamp(0.0, 1.0),
+        highlightHidesMarkers: flag(r['highlightHidesMarkers'], 'route.highlightHidesMarkers'),
         dots: flag(r['dots'], 'route.dots'),
         dotSpeed: number(r['dotSpeed'], 'route.dotSpeed'),
         dotColor: color(r['dotColor'], 'route.dotColor'),
