@@ -2029,7 +2029,7 @@ class MaplibreMapProvider extends BaseMapProvider {
     // Selection push: skip the settle re-pushes (see setGeoJsonSource) so the
     // tap doesn't drag three more full-collection rebuilds behind it.
     await setGeoJsonSource(controller, _symbols, _clusterSourceId,
-        selectedMarkerId: markerId, scheduleSettleRepushes: false);
+        scheduleSettleRepushes: false);
     await Future.delayed(const Duration(milliseconds: 200)); // let native finish hiding it
 
     const growShrinkDuration = Duration(milliseconds: 2400);
@@ -2182,7 +2182,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   }
 
   @override
-  Future<void> addMarker(dynamic controller, GeoJsonMarker marker, {String? selectedMarkerId}) async {
+  Future<void> addMarker(dynamic controller, GeoJsonMarker marker) async {
     if (controller is MapLibreMapController) {
       await _loadAndTrackMarkerIcon(controller, marker);
       // Upsert by id — re-adding an existing marker replaces it rather than
@@ -2190,7 +2190,7 @@ class MaplibreMapProvider extends BaseMapProvider {
       _symbols.removeWhere((m) => m.id == marker.id);
       _symbols.add(marker);
       try {
-        setGeoJsonSource(controller, _symbols, _clusterSourceId, selectedMarkerId: selectedMarkerId);
+        setGeoJsonSource(controller, _symbols, _clusterSourceId);
       } catch (e) {
         print("error adding marker $e");
       }
@@ -2629,8 +2629,7 @@ class MaplibreMapProvider extends BaseMapProvider {
       dynamic controller,
       List<GeoJsonMarker> symbols,
       String sourceID,
-      {String? selectedMarkerId,
-      // The 500ms/2s/5s "settle" re-pushes below exist purely to recover
+      {// The 500ms/2s/5s "settle" re-pushes below exist purely to recover
       // markers that fail to draw during heavy *startup* load. A marker tap
       // (selectLocation / animateMarkerSelection / deSelectLocation) flips one
       // feature's `isSelected` and re-pushes the whole collection — by then
@@ -2669,6 +2668,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         // Denominator for the per-feature sort bias below. Guarded so a single
         // marker cannot divide by zero.
         final biasDenominator = list.isEmpty ? 1 : list.length;
+        final selectedMarkerId = selectedLocation?.marker?.id;
 
         return list.indexed.map((entry) {
           final (index, marker) = entry;
@@ -7988,7 +7988,6 @@ class MaplibreMapProvider extends BaseMapProvider {
           controller,
           _symbols,
           _clusterSourceId,
-          selectedMarkerId: marker.id,
           scheduleSettleRepushes: false,
         );
       }
@@ -8114,6 +8113,8 @@ class MaplibreMapProvider extends BaseMapProvider {
       return;
     }
 
+    selectedLocation = null;
+
     try {
       await _updatePolygonSource(controller, selectPolygonIds: null);
 
@@ -8141,14 +8142,10 @@ class MaplibreMapProvider extends BaseMapProvider {
         controller,
         _symbols,
         _clusterSourceId,
-        selectedMarkerId: null,
         scheduleSettleRepushes: false,
       );
-
-      selectedLocation = null;
     } catch (e, stackTrace) {
       print('Error deselecting location: $e\n$stackTrace');
-      selectedLocation = null;
     }
   }
 
