@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:ui' as ui;
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:unified_map_view/src/utils/perf_trace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +21,7 @@ import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/geoJson/predefined_markers.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
+import '../utils/route_overlay.dart';
 import '../utils/route_proximity.dart';
 import '../utils/section_tint.dart';
 import '../enums/Theme.dart';
@@ -113,7 +115,8 @@ class IwayMapProvider extends BaseMapProvider {
     route: IwayRouteStyle(
       highlight: true,
       highlightRadius: 6, // metres around the route that stay bright
-      highlightDim: 0.62, // 0..1, how dark the rest gets
+      highlightDim: 0.5, // 0..1, how strongly the rest is covered
+      highlightColor: '#FFFFFF', // with this: white fades, black darkens
       highlightHidesMarkers: true, // no markers or room names out there
       dots: true,
       dotSpeed: 1.1, // 0 = still
@@ -975,6 +978,7 @@ class IwayMapProvider extends BaseMapProvider {
               _markerSourcesReady = false;
               _isPolygonLayersEnabled = false;
               _isPolylineLayersEnabled = false;
+              _highlightSignature = '';
               // Registered placeholder images are wiped too; allow re-registration.
               _registeredDotImageIds.clear();
               // Roof logo images go with the style; re-add on the next push.
@@ -1498,6 +1502,8 @@ class IwayMapProvider extends BaseMapProvider {
         // Pushed again once the layers exist, if they are being created now.
         _everApplied.addAll(ids);
         await _applyLayerPolicy(controller, only: ids, force: true);
+        if (_mapFaded) await _addMapFadeLayer(controller);
+        await _refreshHighlightContents(controller);
       } catch (e) {
         print('iway options: route style failed: $e');
       }
@@ -4869,11 +4875,15 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// The lines the map stays bright around, when nothing is to be drawn away
   /// from them (the same lines as [_pathOutlineLayerId]'s); empty otherwise.
-  List<List<MapLocation>> _highlightedRoutes() {
+  List<List<MapLocation>> _highlightedRoutes() =>
+      _routeStyle.highlightHidesMarkers == false
+          ? const []
+          : _routesUnderOverlay();
+
+  /// The routes that [_drawRouteOverlay] leaves uncovered.
+  List<List<MapLocation>> _routesUnderOverlay() {
     final style = _routeStyle;
-    if (style.highlight == false ||
-        style.highlightHidesMarkers == false ||
-        (style.highlightRadius ?? 0) <= 0) {
+    if (style.highlight == false || (style.highlightRadius ?? 0) <= 0) {
       return const [];
     }
     return [
@@ -4903,12 +4913,16 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// Draws the markers and room names again when the highlighted area changed.
   Future<void> _refreshHighlightContents(IwayMapController controller) async {
-    final routes = _highlightedRoutes();
+    final routes = _routesUnderOverlay();
     final signature = routes.isEmpty
         ? ''
-        : '${_routeStyle.highlightRadius}|${routes.map((r) => r.map((p) => '${p.latitude},${p.longitude}').join(' ')).join('|')}';
+        : '${_routeStyle.highlightRadius}|${_routeStyle.highlightDim}|${_routeStyle.highlightColor}|'
+            '${_routeStyle.highlightHidesMarkers}|${routes.map((r) => r.map((p) => '${p.latitude},${p.longitude}').join(' ')).join('|')}';
     if (signature == _highlightSignature) return;
     _highlightSignature = signature;
+    // One at a time, each drawing the routes as they are by then.
+    unawaited(_routeOverlayDrawn =
+        _routeOverlayDrawn.then((_) => _drawRouteOverlay(controller)));
     try {
       await _refreshRoomNameFilter(controller);
       if (_isClusteringEnabled) {
@@ -4918,6 +4932,61 @@ class IwayMapProvider extends BaseMapProvider {
       }
     } catch (e) {
       print('highlight markers failed: $e');
+    }
+  }
+
+  /// The fill colour that makes a layer over the whole map look like [hex] at
+  /// [opacity]. iway_indoor_map's Android view gets see-through where a fill
+  /// is, so the white behind it adds to the colour; this takes that off again.
+  /// To be dropped when the package blends its fills without that.
+  String _washColor(String hex, double opacity) =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? colorOverSeeThroughFill(hex, opacity)
+          : hex;
+
+  final String _routeOverlaySourceId = 'route-overlay-source';
+  final String _routeOverlayLayerId = 'route-overlay-layer';
+  Future<void> _routeOverlayDrawn = Future.value();
+
+  /// Covers the map with [IwayRouteStyle.highlightColor], all but the space
+  /// around the route.
+  Future<void> _drawRouteOverlay(IwayMapController controller) async {
+    try {
+      try {
+        await controller.removeLayer(_routeOverlayLayerId);
+      } catch (_) {} // none yet
+      final polygons = outsideOfLines(
+          _routesUnderOverlay(), _routeStyle.highlightRadius ?? 0);
+      if (polygons.isEmpty) return;
+      final data = {
+        'type': 'FeatureCollection',
+        'features': [
+          for (final coordinates in polygons)
+            {
+              'type': 'Feature',
+              'properties': <String, dynamic>{},
+              'geometry': {'type': 'Polygon', 'coordinates': coordinates},
+            },
+        ],
+      };
+      try {
+        await controller.setGeoJsonSource(_routeOverlaySourceId, data);
+      } catch (_) {
+        await controller.addGeoJsonSource(_routeOverlaySourceId, data);
+      }
+      // On top: this map draws a fill under any 3D layer below all the rooms.
+      await controller.addFillLayer(
+        _routeOverlaySourceId,
+        _routeOverlayLayerId,
+        FillLayerProperties(
+          fillColor: _washColor(
+              _hexOr(_routeStyle.highlightColor, '#FFFFFF'), _routeStyle.highlightDim ?? 0.5),
+          fillOpacity: _routeStyle.highlightDim ?? 0.5,
+        ),
+        enableInteraction: false,
+      );
+    } catch (e) {
+      print('route overlay failed: $e');
     }
   }
 
@@ -8600,10 +8669,6 @@ class IwayMapProvider extends BaseMapProvider {
           lineOpacity: op(const ["get", "lineOpacity"]),
           lineCap: "round",
           lineJoin: "round",
-          // The area around the route stays bright, the rest of the map dims.
-          lineSpotlightRadius:
-              _routeStyle.highlight == false ? 0 : _routeStyle.highlightRadius,
-          lineSpotlightOpacity: _routeStyle.highlightDim,
         )),
         filter: [
           "all",
@@ -9599,10 +9664,12 @@ class IwayMapProvider extends BaseMapProvider {
     try {
       await controller.removeLayer(_mapFadeLayerId);
     } catch (_) {}
+    // The route's own overlay covers everything but the route.
+    if (_routeStyle.highlight != false) return;
     await controller.addFillLayer(
       _polygonSourceId,
       _mapFadeLayerId,
-      const FillLayerProperties(fillColor: '#FFFFFF', fillOpacity: 0.5),
+      FillLayerProperties(fillColor: _washColor('#FFFFFF', 0.5), fillOpacity: 0.5),
       filter: [
         "all",
         ["to-boolean", ["get", "boundary"]],

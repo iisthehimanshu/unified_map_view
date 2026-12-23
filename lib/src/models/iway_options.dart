@@ -58,8 +58,13 @@ class IwayRouteStyle {
   /// How far from the route, in metres, the map stays bright.
   final double? highlightRadius;
 
-  /// How dark the rest of the map gets, 0 (not at all) to 1 (black).
+  /// How strongly the rest of the map is covered with [highlightColor], 0 (not
+  /// at all) to 1 (completely).
   final double? highlightDim;
+
+  /// What the rest of the map is covered with, `'#rrggbb'`: white fades it,
+  /// black darkens it.
+  final String? highlightColor;
 
   /// Whether markers and room names outside the bright area are hidden.
   final bool? highlightHidesMarkers;
@@ -91,6 +96,7 @@ class IwayRouteStyle {
     this.highlight,
     this.highlightRadius,
     this.highlightDim,
+    this.highlightColor,
     this.highlightHidesMarkers,
     this.dots,
     this.dotSpeed,
@@ -107,6 +113,7 @@ class IwayRouteStyle {
         highlight: other?.highlight ?? highlight,
         highlightRadius: other?.highlightRadius ?? highlightRadius,
         highlightDim: other?.highlightDim ?? highlightDim,
+        highlightColor: other?.highlightColor ?? highlightColor,
         highlightHidesMarkers: other?.highlightHidesMarkers ?? highlightHidesMarkers,
         dots: other?.dots ?? dots,
         dotSpeed: other?.dotSpeed ?? dotSpeed,
@@ -243,7 +250,8 @@ class IwaySignStyle {
 ///   route:
 ///     highlight: true           # dim the map away from the route
 ///     highlightRadius: 6        # metres around the route that stay bright
-///     highlightDim: 0.62        # 0..1, how dark the rest gets
+///     highlightDim: 0.5         # 0..1, how strongly the rest is covered
+///     highlightColor: "#FFFFFF" # with this: white fades, black darkens
 ///     highlightHidesMarkers: true  # no markers or room names out there
 ///     dots: true                # white dots along the route
 ///     dotSpeed: 1.1             # 0 = still
@@ -459,13 +467,14 @@ class IwayOptions {
     IwayRouteStyle? route;
     final r = section('route');
     if (r != null) {
-      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightHidesMarkers', 'dots', 'dotSpeed', 'dotColor',
+      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightColor', 'highlightHidesMarkers', 'dots', 'dotSpeed', 'dotColor',
         'color', 'width', 'edgeColor', 'edgeWidth', 'hideBehindWalls'}, 'iway.route.');
       route = IwayRouteStyle(
         highlight: flag(r['highlight'], 'route.highlight'),
         highlightRadius: number(r['highlightRadius'], 'route.highlightRadius')
             ?.clamp(0.0, double.infinity),
         highlightDim: number(r['highlightDim'], 'route.highlightDim')?.clamp(0.0, 1.0),
+        highlightColor: color(r['highlightColor'], 'route.highlightColor'),
         highlightHidesMarkers: flag(r['highlightHidesMarkers'], 'route.highlightHidesMarkers'),
         dots: flag(r['dots'], 'route.dots'),
         dotSpeed: number(r['dotSpeed'], 'route.dotSpeed'),
