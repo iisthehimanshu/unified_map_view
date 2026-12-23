@@ -4,7 +4,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' show EdgeInsets;
-import 'package:unified_map_view/src/enums/Theme.dart';
 import 'package:unified_map_view/src/utils/perf_trace.dart';
 import '../../unified_map_view.dart';
 import '../config.dart';
@@ -150,8 +149,21 @@ class UnifiedMapController extends ChangeNotifier {
   /// Register a custom map provider
   /// This allows adding new map providers without modifying the package
   void registerCustomProvider(MapProvider provider, BaseMapProvider implementation) {
+    implementation.campusBuildingId = _campusBuildingId;
     _providers[provider] = implementation;
     notifyListeners();
+  }
+
+  String? _campusBuildingId;
+
+  /// Tells every provider which building is the campus, so its `Boundary`
+  /// draws as the campus patch rather than as a building patch. Call before
+  /// the venue's features are added.
+  void setCampusBuildingId(String? id) {
+    _campusBuildingId = id;
+    for (final provider in _providers.values) {
+      provider.campusBuildingId = id;
+    }
   }
 
   /// Get current map provider
@@ -353,6 +365,9 @@ class UnifiedMapController extends ChangeNotifier {
   }
 
   Future<void> addUserMarker(GeoJsonMarker marker) async {
+    // Upsert: GeoJsonMarker has no ==, so a marker re-added on every update
+    // (the puck, a worker) would otherwise pile up here.
+    _markers.removeWhere((m) => m.id == marker.id);
     _markers.add(marker);
     if (_currentMapController != null) {
       await currentProviderImplementation.localizeUser(_currentMapController, marker);
@@ -1140,20 +1155,19 @@ class UnifiedMapController extends ChangeNotifier {
 
   /// Whether drawing a path dims the rest of the map.
   ///
-  /// Null means "use the venue's default", which is the historical behaviour:
-  /// on for zoo themes, off everywhere else. Set it explicitly to override that
-  /// per venue.
+  /// Null means "use the default", which is on for every venue. (It used to be
+  /// on for zoo themes only.) Set it explicitly to override that per venue.
   bool? _mapFadeOnPath;
 
-  /// Whether [annotatePath] will dim the map, taking the host override into
-  /// account and otherwise falling back to the theme default.
-  bool get mapFadeOnPath => _mapFadeOnPath ?? RenderingTheme.current.isZoo;
+  /// Whether [annotatePath] will dim the map: the host override if one is set,
+  /// otherwise on.
+  bool get mapFadeOnPath => _mapFadeOnPath ?? true;
 
   /// Turn the path map-fade on or off.
   ///
   /// The fade dims everything outside the drawn route so the path reads
   /// clearly; it is applied by [annotatePath] and lifted by [clearPath]. Pass
-  /// null to hand the decision back to the venue's theme default.
+  /// null to hand the decision back to the default (on).
   ///
   /// Takes effect on the NEXT [annotatePath]; it does not add or remove the
   /// fade on a route that is already drawn — use [setMapFade] for that.
@@ -1261,6 +1275,56 @@ class UnifiedMapController extends ChangeNotifier {
     await _annotationController.clearUser();
     notifyListeners();
   }
+
+  /// Shows worker [workerId] at [latitude], [longitude] on [floor], as a stick
+  /// man. Call again with new values to move it; each worker id gets its own
+  /// marker.
+  ///
+  /// A worker position has no building id, so while any worker is shown:
+  ///
+  ///  * the worker is drawn only while every building shows [floor];
+  ///  * [FloorSpeedDial] switches every building to the floor picked (see
+  ///    [changeAllBuildingsFloor]) instead of only the focused one, and
+  ///    offers every floor in the venue.
+  ///
+  /// With [switchFloor] (the default), every building is switched to [floor]
+  /// when the worker first appears or changes floor. Updates on the same floor
+  /// never switch, so a viewer who picked another floor with the dial stays
+  /// there. Safe to call before the venue is drawn: the worker appears once
+  /// it is.
+  Future<void> showWorkerLocation({
+    required String workerId,
+    required double latitude,
+    required double longitude,
+    required int floor,
+    bool switchFloor = true,
+  }) async {
+    await _annotationController.showWorker(
+      workerId,
+      MapLocation(latitude: latitude, longitude: longitude),
+      floor,
+      switchFloor: switchFloor,
+    );
+    notifyListeners();
+  }
+
+  /// Removes worker [workerId] shown by [showWorkerLocation].
+  Future<void> removeWorkerLocation(String workerId) async {
+    await _annotationController.removeWorker(workerId);
+    notifyListeners();
+  }
+
+  /// Removes every worker shown by [showWorkerLocation]. The floor dial goes
+  /// back to switching only the focused building.
+  Future<void> clearWorkerLocations() async {
+    await _annotationController.clearWorkers();
+    notifyListeners();
+  }
+
+  /// Whether [FloorSpeedDial] switches every building at once: true while any
+  /// worker location is shown.
+  bool get floorSwitchesAllBuildings =>
+      _annotationController.floorSwitchesAllBuildings;
 
   Future<void> moveUser(MapLocation location, int floor, {Duration duration = const Duration(milliseconds: 300), bool compensateForDistance = false}) async {
     await _annotationController.moveUser(location, floor, duration: duration, compensateForDistance: compensateForDistance);

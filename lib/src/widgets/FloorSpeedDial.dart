@@ -100,6 +100,13 @@ class _FloorSpeedDialState extends State<FloorSpeedDial> {
         backgroundColor: isSelected ? Colors.blue : Colors.white,
         onTap: () {
           final bid = controller.focusedBuilding;
+          // A shown worker has no building id, so every building switches,
+          // whichever one the camera is on.
+          if (controller.floorSwitchesAllBuildings) {
+            if (bid != null) widget.onFloorSelected?.call(bid, floor);
+            controller.changeAllBuildingsFloor(floor: floor);
+            return;
+          }
           if (bid == null) return;
           widget.onFloorSelected?.call(bid, floor);
           controller.changeBuildingFloor(buildingID: bid, floor: floor);

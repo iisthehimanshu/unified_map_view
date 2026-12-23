@@ -1,0 +1,90 @@
+{
+ "version": "8e300a3de8719607",
+ "venueName": "Demo Venue",
+ "venue": {
+  "defaultStyle": {
+   "shape": "pin",
+   "color": "#0D9488",
+   "icon": "info",
+   "iconColor": "#FFFFFF"
+  },
+  "rules": [
+   {
+    "type": "Cafeteria",
+    "style": {
+     "shape": "pin",
+     "color": "#F97316",
+     "icon": "cafe",
+     "iconColor": "#FFFFFF"
+    },
+    "textVisible": false
+   }
+  ]
+ },
+ "buildings": {
+  "b1": {
+   "defaultStyle": {
+    "shape": "circle",
+    "color": null,
+    "icon": "star",
+    "iconColor": "#18181B"
+   },
+   "rules": [
+    {
+     "type": "Cafeteria",
+     "style": {
+      "shape": "circle",
+      "color": "#E11D48",
+      "icon": "fast-food",
+      "iconColor": "#FFFFFF"
+     }
+    }
+   ]
+  }
+ },
+ "shapes": {
+  "circle": {
+   "key": "circle",
+   "width": 92,
+   "height": 92,
+   "anchor": "center",
+   "badge": {
+    "cx": 46,
+    "cy": 46,
+    "r": 26
+   },
+   "iconSize": 30,
+   "shadow": {
+    "dy": 3,
+    "blur": 6,
+    "opacity": 0.16
+   },
+   "svg": "<svg width=\"92\" height=\"92\" viewBox=\"0 0 92 92\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M14 46C14 63.6731 28.3269 78 46 78C63.6731 78 78 63.6731 78 46C78 28.3269 63.6731 14 46 14C28.3269 14 14 28.3269 14 46Z\" fill=\"#FFFFFF\"/>\n</svg>"
+  },
+  "pin": {
+   "key": "pin",
+   "width": 112,
+   "height": 112,
+   "anchor": "bottom",
+   "anchorY": 90,
+   "badge": {
+    "cx": 56,
+    "cy": 48,
+    "r": 26
+   },
+   "iconSize": 30,
+   "shadow": {
+    "dy": 4,
+    "blur": 8,
+    "opacity": 0.18
+   },
+   "svg": "<svg width=\"112\" height=\"112\" viewBox=\"0 0 112 112\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M56 16C38.3269 16 24 30.3269 24 48C24 66.6 44.4 83.2 52.8 88.9C54.72 90.2 57.28 90.2 59.2 88.9C67.6 83.2 88 66.6 88 48C88 30.3269 73.6731 16 56 16Z\" fill=\"#FFFFFF\"/>\n</svg>"
+  }
+ },
+ "icons": {
+  "cafe": "<svg width=\"44\" height=\"44\" viewBox=\"0 0 44 44\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M33 14.6668H34.8333C37.8767 14.6668 40.3333 17.1235 40.3333 20.1668C40.3333 23.2102 37.8767 25.6668 34.8333 25.6668H33V27.5002C33 32.5602 28.8933 36.6668 23.8333 36.6668H14.6667C9.60667 36.6668 5.5 32.5602 5.5 27.5002V11.0002C5.5 8.9835 7.15 7.3335 9.16667 7.3335H29.3333C31.35 7.3335 33 8.9835 33 11.0002V14.6668ZM33 18.3335V22.0002H34.8333C35.8417 22.0002 36.6667 21.1752 36.6667 20.1668C36.6667 19.1585 35.8417 18.3335 34.8333 18.3335H33ZM7.33333 38.5002H31.1667V41.2502H7.33333V38.5002Z\" fill=\"currentColor\"/>\n</svg>",
+  "fast-food": "<svg width=\"44\" height=\"44\" viewBox=\"0 0 44 44\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M34.833 9.16667L37.033 2.75L40.6997 4.03333L38.4997 9.16667H41.2497L38.4997 35.9333C38.3163 37.4 37.033 38.5 35.5663 38.5H30.2497V24.75C30.2497 19.9833 27.683 15.7667 23.833 13.5667L23.283 9.16667H34.833ZM2.74967 24.75C2.74967 19.69 8.12134 15.5833 14.6663 15.5833C21.2113 15.5833 26.583 19.69 26.583 24.75H2.74967ZM1.83301 27.5H27.4997V31.1667H1.83301V27.5ZM1.83301 33.9167H27.4997V35.75C27.4997 37.2717 26.2713 38.5 24.7497 38.5H4.58301C3.06134 38.5 1.83301 37.2717 1.83301 35.75V33.9167Z\" fill=\"currentColor\"/>\n</svg>",
+  "info": "<svg width=\"44\" height=\"44\" viewBox=\"0 0 44 44\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M22.0003 3.6665C11.8803 3.6665 3.66699 11.8798 3.66699 21.9998C3.66699 32.1198 11.8803 40.3332 22.0003 40.3332C32.1203 40.3332 40.3337 32.1198 40.3337 21.9998C40.3337 11.8798 32.1203 3.6665 22.0003 3.6665ZM23.8337 31.1665H20.167V20.1665H23.8337V31.1665ZM23.8337 16.4998H20.167V12.8332H23.8337V16.4998Z\" fill-rule=\"evenodd\" clip-rule=\"evenodd\" fill=\"currentColor\"/>\n</svg>",
+  "star": "<svg width=\"44\" height=\"44\" viewBox=\"0 0 44 44\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\">\n<path d=\"M22 3.6665L26.5833 15.5832L38.5 16.8665L29.3333 25.1165L32.0833 37.0332L22 30.6165L11.9167 37.0332L14.6667 25.1165L5.5 16.8665L17.4167 15.5832L22 3.6665Z\" fill=\"currentColor\"/>\n</svg>"
+ }
+}

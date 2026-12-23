@@ -9,6 +9,7 @@ import '../enums/Theme.dart';
 import '../../unified_map_view.dart';
 import '../config.dart';
 import '../utils/renderingUtilities.dart';
+import '../markerStyles/marker_styles.dart';
 
 export 'dart:typed_data';
 
@@ -269,6 +270,11 @@ class GeoJsonMarker {
   /// Asset/url for the smaller "dot" icon shown when this marker loses a
   /// collision (falls back to the default room dot when null).
   final String? dotAssetPath;
+
+  /// Colour (`#RRGGBB`) of the dot this marker is drawn as when it loses its
+  /// collision: its marker style's colour. Null for a marker
+  /// with no marker style, which gets the map's neutral dot colour.
+  final String? dotColor;
   final String? iconName;
   final bool? priority;
   final Map<String, dynamic>? properties;
@@ -293,6 +299,7 @@ class GeoJsonMarker {
     this.assetPath,
     this.fallbackAssetPath,
     this.dotAssetPath,
+    this.dotColor,
     this.iconName,
     this.priority,
     this.properties,
@@ -314,6 +321,7 @@ class GeoJsonMarker {
     String? assetPath,
     String? fallbackAssetPath,
     String? dotAssetPath,
+    String? dotColor,
     String? iconName,
     bool? priority,
     Map<String, dynamic>? properties,
@@ -333,6 +341,7 @@ class GeoJsonMarker {
       assetPath: assetPath ?? this.assetPath,
       fallbackAssetPath: fallbackAssetPath ?? this.fallbackAssetPath,
       dotAssetPath: dotAssetPath ?? this.dotAssetPath,
+      dotColor: dotColor ?? this.dotColor,
       iconName: iconName ?? this.iconName,
       priority: priority ?? this.priority,
       properties: properties ?? (this.properties != null
@@ -444,6 +453,7 @@ class GeoJsonMarker {
     String? parsedTitle;
     bool? customRendering;
     String? dotAssetPath;
+    String? dotColor;
 
     if(feature.properties?["imageFile"] != null && feature.properties?["imageFile"].isNotEmpty){
       assetPath = "${AppConfig.baseUrl}/uploads/${feature.properties?["imageFile"]}";
@@ -466,6 +476,10 @@ class GeoJsonMarker {
       customRendering=true;
       dotAssetPath = LandmarkAssetType.roomDot.assetPath;
     }
+    final styleMatch = assetPath == null
+        ? MarkerStyles.match(feature.properties, feature.buildingId,
+            hasBundledArtwork: asset != null)
+        : null;
 
     if(asset != null){
       assetPath ??= asset.assetPath;
@@ -479,6 +493,17 @@ class GeoJsonMarker {
       if(asset == LandmarkAssetType.gallery){
         customRendering = true;
       }
+    }
+
+    if (styleMatch != null) {
+      assetPath = MarkerStyles.sourceFor(styleMatch);
+      iconName = styleMatch.key;
+      anchor = styleMatch.shape.markerAnchor;
+      textVisibility = styleMatch.textVisible ?? asset?.textVisibility ?? true;
+      // A styled marker is a plain icon: the gallery pill bake does not apply.
+      customRendering = null;
+      feature.properties?['bearing'] = null;
+      dotColor = styleMatch.style.dotHex;
     }
 
     // Exhibitor booth: the company logo stands in for the name. After the
@@ -498,6 +523,7 @@ class GeoJsonMarker {
       customRendering = true;
       anchor = null;
       imageSize = exhibitorLogoSize;
+      dotColor = null;
     }
 
     String? polyId = feature.properties?["polyId"];
@@ -550,6 +576,7 @@ class GeoJsonMarker {
       priority: false,
       anchor: anchor,
       dotAssetPath: dotAssetPath,
+      dotColor: dotColor,
       customRendering: customRendering??false
     );
   }

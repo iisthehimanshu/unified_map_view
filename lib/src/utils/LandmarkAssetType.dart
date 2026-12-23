@@ -48,7 +48,8 @@ enum LandmarkAssetType {
   stop,
   roomDot,
   pawDot,
-  gallery
+  gallery,
+  stickMan
   ;
 
   String get assetPath {
@@ -149,6 +150,8 @@ enum LandmarkAssetType {
         return 'packages/unified_map_view/assets/markers/paw.png';
       case LandmarkAssetType.gallery:
         return 'packages/unified_map_view/assets/markers/Gallery.png';
+      case LandmarkAssetType.stickMan:
+        return 'packages/unified_map_view/assets/markers/stick_man.png';
     }
   }
 
@@ -168,6 +171,7 @@ enum LandmarkAssetType {
       case LandmarkAssetType.stop:
       case LandmarkAssetType.roomDot:
       case LandmarkAssetType.pawDot:
+      case LandmarkAssetType.stickMan:
         return false;
 
       case LandmarkAssetType.sofa:
@@ -233,6 +237,7 @@ enum LandmarkAssetType {
       case LandmarkAssetType.roomDot:
       case LandmarkAssetType.pawDot:
       case LandmarkAssetType.gallery:
+      case LandmarkAssetType.stickMan:
         return const Offset(0.5, 0.5);
 
       case LandmarkAssetType.room:

@@ -12,6 +12,8 @@ import '../apis/BuildingByVenue.dart';
 import '../apis/FloorConfigsAPI.dart';
 import '../apis/FurnitureAPI.dart';
 import '../apis/GlobalGeoJSONVenueAPI.dart';
+import '../markerStyles/marker_style_api.dart';
+import '../markerStyles/marker_styles.dart';
 import '../config.dart';
 import '../models/Cell.dart';
 import '../utils/geoJson/predefined_markers.dart';
@@ -46,8 +48,27 @@ class AnnotationController{
   bool get focusedBuildingShareEnabled =>
       _focusedBuilding != null && _shareEnabledBuildingIds.contains(_focusedBuilding);
   String? get focusedBuildingName => _venueData.buildingNameForId(_focusedBuilding);
-  List<int>? get focusedBuildingAvailableFloors => _focusedBuildingAvailableFloors;
-  int? get focusBuildingSelectedFloor => _focusBuildingSelectedFloor;
+
+  /// The floors the floor dial offers. While worker locations are shown the
+  /// dial switches every building at once (see [floorSwitchesAllBuildings]),
+  /// so it offers every floor any building has, not just the focused one's.
+  List<int>? get focusedBuildingAvailableFloors {
+    if (floorSwitchesAllBuildings && _venueDataReady) {
+      final floors = <int>{
+        for (final floors in _venueData.availableFloors.values) ...floors,
+      };
+      if (floors.isNotEmpty) return floors.toList()..sort();
+    }
+    return _focusedBuildingAvailableFloors;
+  }
+
+  /// The floor the dial shows as selected: the floor every building was last
+  /// switched to while worker locations are shown, else the focused
+  /// building's own.
+  int? get focusBuildingSelectedFloor =>
+      floorSwitchesAllBuildings && _venueFloor != null
+          ? _venueFloor
+          : _focusBuildingSelectedFloor;
   Map<String, int> get selectedFloor => _venueData.selectedFloor;
   List<int> get floorsContainingPath => extractFloorsContainingPath(_path).toList();
 
@@ -96,6 +117,39 @@ class AnnotationController{
 
   User? _user;
 
+  /// Workers shown with [showWorker], by the host's worker id.
+  final Map<String, ({MapLocation location, int floor})> _workers = {};
+
+  /// Marker id for each worker. Generated rather than built from the worker
+  /// id: removeMarker matches ids by lower-case substring, so an id holding
+  /// "user", "path" or a building id would be wiped by unrelated removals (and
+  /// one containing "user" would be taken for the user puck). The trailing
+  /// underscore stops `workerpin_1_` matching `workerpin_10_`.
+  final Map<String, String> _workerMarkerIds = {};
+  int _workerMarkerSeq = 0;
+
+  /// Marker ids of the workers currently drawn, so a worker on another floor
+  /// is removed once rather than on every update.
+  final Set<String> _drawnWorkerMarkers = {};
+
+  /// The floor every building was last switched to at once: floor 0 by the
+  /// first render, then by [changeAllBuildingsFloor]. A worker has no building
+  /// id, so this is the floor a worker must be on to be drawn.
+  int? _venueFloor;
+
+  /// A floor [showWorker] asked for before the venue was drawn.
+  int? _pendingWorkerFloor;
+
+  /// Worker updates arrive about once a second and a floor switch can take
+  /// longer than that, so they run one after another.
+  Future<void> _workerOps = Future<void>.value();
+
+  /// Whether the floor dial switches every building at once. True while any
+  /// worker location is shown: the worker's position comes without a
+  /// building id, so switching only the focused building could leave the
+  /// building the worker is in on another floor.
+  bool get floorSwitchesAllBuildings => _workers.isNotEmpty;
+
   List<MapLocation>? _pinSelectionLocation;
 
 
@@ -115,6 +169,7 @@ class AnnotationController{
     final apiDataFuture = GlobalGeoJSONVenueAPI().getGeoJSONData(venueName);
     final furnitureDataFuture = FurnitureAPI().fetchFurniture(venueName);
     final floorConfigsFuture = FloorConfigsAPI().fetchFloorConfigs(venueName);
+    final markerStylesFuture = MarkerStyleAPI().fetch(venueName);
 
     PerfTrace.mark('_setVenue fetches dispatched');
     final buildingData = await PerfTrace.timeAsync(
@@ -134,8 +189,23 @@ class AnnotationController{
     // once they arrive.
     // Floor names, render levels and orientations for the floor picker.
     final floorConfigs = await floorConfigsFuture;
+    // CMS marker styles, applied before any marker is parsed. Usually ready by
+    // now: served from cache, or a small response that went out alongside the
+    // venue fetches. A first launch still waiting on it gives up after a
+    // short wait and draws the bundled artwork; the response is cached for the
+    // next launch. Deliberately not applied when it lands later: marker icons
+    // are registered per marker id, so restyling mid-session would leave
+    // floors drawn before and after it looking different.
+    final markerStyles = await markerStylesFuture
+        .timeout(const Duration(seconds: 2), onTimeout: () => null);
+    if (markerStyles != null) {
+      MarkerStyles.activate(markerStyles, [
+        for (final building in buildingData.buildings ?? <Building>[]) building.id,
+      ]);
+    }
     _venueData = PerfTrace.time('VenueData parse',
         () => VenueData(venueName, apiData, buildingData, floorConfigs: floorConfigs));
+    _unifiedMapController.setCampusBuildingId(_venueData.campusBuildingId);
     _shareEnabledBuildingIds = {
       for (final building in _venueData.buildingData.buildings ?? <Building>[])
         if (building.features.contains('SHARE_MY_LOCATION')) building.id,
@@ -218,6 +288,21 @@ class AnnotationController{
           GeoJsonFeatureCollection(features: venueRenderData),
           deferMarkers: true);
       await _unifiedMapController.fitBoundsToGeoJson();
+      // Every building was just drawn on floor 0.
+      _venueFloor = 0;
+      if (_workers.isNotEmpty) {
+        // Workers shown before the venue was ready: switch to the floor the
+        // host asked for, then draw them.
+        final floor = _pendingWorkerFloor;
+        _pendingWorkerFloor = null;
+        await _runWorkerOp(() async {
+          if (floor != null && floor != _venueFloor) {
+            await _switchAllBuildingsFloor(floor);
+          } else {
+            await _drawWorkers();
+          }
+        });
+      }
       // List<MapLocation> circlePoints = RenderingUtilities.generateCirclePoints(center: _venueData.venueLatLng, radiusInMeters: 5000);
       // _unifiedMapController.addPolygon(GeoJsonPolygon(id: "venue patch", points: circlePoints, properties: {"type":"Boundary"}));
       if(_user != null){
@@ -300,7 +385,13 @@ class AnnotationController{
   /// that content; a building that has none renders only its `Boundary` polygon
   /// from its highest floor so its footprint stays visible. The campus is not
   /// re-fitted/re-rendered — only per-building annotations are swapped.
-  Future<void> changeAllBuildingsFloor(int floor) async {
+  ///
+  /// Runs after any worker update in progress (see [showWorker]), so a dial
+  /// tap and a worker's floor change never swap floors at the same time.
+  Future<void> changeAllBuildingsFloor(int floor) =>
+      _runWorkerOp(() => _switchAllBuildingsFloor(floor));
+
+  Future<void> _switchAllBuildingsFloor(int floor) async {
     final campusId = _venueData.campusBuildingId;
     for (final buildingID in _venueData.availableFloors.keys) {
       // The campus holds the base map; never floor-swap or clear it.
@@ -343,6 +434,100 @@ class AnnotationController{
 
     // Reflect the tapped floor on the focused-building floor selector.
     _focusBuildingSelectedFloor = floor;
+    _venueFloor = floor;
+    // Workers on this floor appear, the rest are hidden.
+    await _drawWorkers();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Worker locations
+  // ---------------------------------------------------------------------------
+
+  Future<void> _runWorkerOp(Future<void> Function() op) {
+    final next = _workerOps.then((_) => op()).catchError((Object e, StackTrace s) {
+      print("worker location update failed: $e $s");
+    });
+    _workerOps = next;
+    return next;
+  }
+
+  /// Shows worker [workerId] at [location] on [floor], or moves it there.
+  ///
+  /// The position has no building id, so the worker is drawn only while every
+  /// building shows [floor]. With [switchFloor], every building is switched
+  /// to [floor] when the worker first appears or changes floor — not on every
+  /// update, so a viewer browsing another floor with the dial stays there.
+  Future<void> showWorker(String workerId, MapLocation location, int floor,
+      {bool switchFloor = true}) {
+    final previous = _workers[workerId];
+    _workers[workerId] = (location: location, floor: floor);
+    final floorChanged = previous == null || previous.floor != floor;
+    if (!_venueDataReady || !_unifiedMapController.controllerIsInitialized) {
+      // renderVenue draws it once the venue is on screen.
+      if (switchFloor && floorChanged) _pendingWorkerFloor = floor;
+      return Future<void>.value();
+    }
+    return _runWorkerOp(() async {
+      if (switchFloor && floorChanged && floor != _venueFloor) {
+        // Draws every worker on the new floor, this one included.
+        await _switchAllBuildingsFloor(floor);
+        // Keep a drawn route on the floor shown, without moving the camera.
+        await annotatePath(floor, fitCamera: false);
+      } else {
+        await _drawWorker(workerId);
+      }
+    });
+  }
+
+  /// Removes worker [workerId] from the map.
+  Future<void> removeWorker(String workerId) {
+    _workers.remove(workerId);
+    final markerId = _workerMarkerIds.remove(workerId);
+    if (markerId == null) return Future<void>.value();
+    _drawnWorkerMarkers.remove(markerId);
+    return _runWorkerOp(() => _unifiedMapController.removeMarker(markerId));
+  }
+
+  /// Removes every worker from the map. The floor dial goes back to switching
+  /// only the focused building.
+  Future<void> clearWorkers() {
+    final markerIds = _workerMarkerIds.values.toList();
+    _workers.clear();
+    _workerMarkerIds.clear();
+    _drawnWorkerMarkers.clear();
+    _pendingWorkerFloor = null;
+    return _runWorkerOp(() async {
+      for (final id in markerIds) {
+        await _unifiedMapController.removeMarker(id);
+      }
+    });
+  }
+
+  Future<void> _drawWorkers() async {
+    for (final workerId in _workers.keys.toList()) {
+      await _drawWorker(workerId);
+    }
+  }
+
+  /// Draws worker [workerId] if the venue shows its floor, else hides it.
+  ///
+  /// The marker sits in the same layer as the user puck, which is drawn over
+  /// landmarks and never loses a label collision; the provider upserts it by
+  /// id, so each update replaces it in place.
+  Future<void> _drawWorker(String workerId) async {
+    final worker = _workers[workerId];
+    if (worker == null) return;
+    final markerId = _workerMarkerIds.putIfAbsent(
+        workerId, () => 'workerpin_${_workerMarkerSeq++}_');
+    if (worker.floor != _venueFloor) {
+      if (_drawnWorkerMarkers.remove(markerId)) {
+        await _unifiedMapController.removeMarker(markerId);
+      }
+      return;
+    }
+    _drawnWorkerMarkers.add(markerId);
+    await _unifiedMapController.addUserMarker(
+        PredefinedMarkers.getStickManMarker(worker.location, markerId));
   }
 
   /// Highest-floor `Boundary` polygon(s) for [buildingID], re-tagged with a
@@ -412,6 +597,7 @@ class AnnotationController{
     _unifiedMapController.removePolyline('greyTraversed');
     _unifiedMapController.removeMarker('path');
     _path = null;
+    _pathSegmentsInOrder.clear();
     _multiPath = null;
     _pathPoints.clear();
     _lastProjectionIndex = 0;
@@ -421,6 +607,16 @@ class AnnotationController{
     _lastGreyTail = null;
     return true;
   }
+
+  /// Path segments in the order they were added, which is the order the route
+  /// travels them. [_path] groups by building and floor, so a route that comes
+  /// back to a floor (G -> LG -> G) lists both ground-floor legs first there.
+  final List<List<Cell>> _pathSegmentsInOrder = [];
+
+  /// Polyline ids need to be unique: a repeated id replaces the earlier line.
+  /// A timestamp is not enough, because on web it only ticks once per
+  /// millisecond and consecutive legs are drawn within the same one.
+  int _pathPolylineSeq = 0;
 
   bool addPath(List<Cell> path) {
     _path ??= <String, Map<int, List<List<Cell>>>>{};
@@ -463,6 +659,7 @@ class AnnotationController{
 
     // Add whole segment as a separate list
     _path![bid]![floor]!.add(segment);
+    _pathSegmentsInOrder.add(segment);
   }
 
 
@@ -503,6 +700,11 @@ class AnnotationController{
     }
     _unifiedMapController.removePolyline("path");
 
+    // Polylines are queued and drawn last-leg-first, so where legs overlap
+    // (a stop route that retraces a corridor) the earlier leg, the one to the
+    // next stop, ends up on top. _pathPoints stays in walking order.
+    final draws = <Future<void> Function()>[];
+
     for (var entry in _path!.entries) {
       final bid = entry.key;
       final floors = entry.value;
@@ -529,14 +731,12 @@ class AnnotationController{
 
             // If color changes, draw previous segment
             if (currentColor != null && color != currentColor) {
-              await _drawSegmentPolyline(
-                bid,
-                floor,
-                segmentPoints,
-                currentColor,
-                headingTo: _headingTo(path, i - 1),
-                isRouteStart: path.first.isSource && segmentStart == 0,
-              );
+              final pts = segmentPoints;
+              final c = currentColor;
+              final headingTo = _headingTo(path, i - 1);
+              final isRouteStart = path.first.isSource && segmentStart == 0;
+              draws.add(() => _drawSegmentPolyline(bid, floor, pts, c,
+                  headingTo: headingTo, isRouteStart: isRouteStart));
               segmentStart = i;
               segmentPoints = [];
             }
@@ -554,20 +754,24 @@ class AnnotationController{
             ));
           }
           if (segmentPoints.length > 1 && currentColor != null) {
-            await _drawSegmentPolyline(
-              bid,
-              floor,
-              segmentPoints,
-              currentColor,
-              floorChangeCallout: path.last.floorChangeCallout,
-              headingTo: _headingTo(path, path.length - 1),
-              isRouteStart: path.first.isSource && segmentStart == 0,
-            );
+            final pts = segmentPoints;
+            final c = currentColor;
+            final callout = path.last.floorChangeCallout;
+            final headingTo = _headingTo(path, path.length - 1);
+            final isRouteStart = path.first.isSource && segmentStart == 0;
+            draws.add(() => _drawSegmentPolyline(bid, floor, pts, c,
+                floorChangeCallout: callout,
+                headingTo: headingTo,
+                isRouteStart: isRouteStart));
           }
 
           _annotatePathMarkers(path);
         }
       }
+    }
+
+    for (final draw in draws.reversed) {
+      await draw();
     }
 
     // Annotate turn highlights over the drawn path
@@ -597,18 +801,17 @@ class AnnotationController{
 
     // Walk the stored path cells in draw order, colouring each cell and
     // flipping to [upcomingColor] once the next stop's marker has been passed.
+    // Travel order, not _path's building/floor grouping: otherwise a leg
+    // after the stop that shares a floor with the first leg is counted
+    // before the stop and stays active.
     int stopsSeen = 0;
     bool pastNextStop = false;
-    for (final floors in _path!.values) {
-      for (final segments in floors.values) {
-        for (final segment in segments) {
-          for (final cell in segment) {
-            cell.color = pastNextStop ? upcomingColor : activeColor;
-            if (cell.pathStop) {
-              stopsSeen++;
-              if (stopsSeen >= nextStopNumber) pastNextStop = true;
-            }
-          }
+    for (final segment in _pathSegmentsInOrder) {
+      for (final cell in segment) {
+        cell.color = pastNextStop ? upcomingColor : activeColor;
+        if (cell.pathStop) {
+          stopsSeen++;
+          if (stopsSeen >= nextStopNumber) pastNextStop = true;
         }
       }
     }
@@ -665,7 +868,7 @@ class AnnotationController{
       id: GeoJsonUtils.buildKey(
         buildingID: bid,
         floor: floor.toString(),
-        path: 'curved_mainLine_${DateTime.now().microsecondsSinceEpoch}',
+        path: 'curved_mainLine_${_pathPolylineSeq++}',
         custom: customKey
       ),
       points: points,
@@ -781,7 +984,7 @@ class AnnotationController{
       id: GeoJsonUtils.buildKey(
         buildingID: bid,
         floor: floor.toString(),
-        path: 'mainLine_${DateTime.now().microsecondsSinceEpoch}',
+        path: 'mainLine_${_pathPolylineSeq++}',
       ),
       points: points,
       properties: {
