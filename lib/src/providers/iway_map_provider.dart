@@ -4887,13 +4887,13 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   /// Whether [marker] is drawn while a route is highlighted: it is in the
-  /// bright area, or is the destination, forced visible, or names a section or
-  /// the venue (drawn only when zoomed far out).
+  /// bright area, or is the destination, forced visible, or names the venue
+  /// (drawn only when zoomed far out).
   bool _markerInHighlight(GeoJsonMarker marker) {
     final routes = _highlightedRoutes();
     if (routes.isEmpty || _isNamedDestination(marker)) return true;
     final type = marker.properties?['type']?.toString().toLowerCase();
-    if (type == 'section' || type == 'sub section' || type == 'boundary') return true;
+    if (type == 'boundary') return true;
     if (_overlapOverrideIds.any((id) => marker.id.contains(id))) return true;
     return isNearLines(marker.position, routes, _routeStyle.highlightRadius ?? 0);
   }
@@ -7790,8 +7790,13 @@ class IwayMapProvider extends BaseMapProvider {
   /// Which rooms get their name drawn: all, or while a route is highlighted
   /// only those whose middle is in the bright area. A filter and not a property
   /// of the rooms, so that a new route leaves the rooms' own data alone.
-  List<Object> _roomNameFilter() {
-    const named = ['any', ['has', 'label'], ['has', 'roofImage']];
+  List<Object> _roomNameFilter() =>
+      _nameFilter(const ['any', ['has', 'label'], ['has', 'roofImage']]);
+
+  /// The same for the names of the section patches.
+  List<Object> _sectionNameFilter() => _nameFilter(const ['has', 'patchLabel']);
+
+  List<Object> _nameFilter(List<Object> named) {
     final routes = _highlightedRoutes();
     if (routes.isEmpty) return named;
     final near = [
@@ -7813,11 +7818,13 @@ class IwayMapProvider extends BaseMapProvider {
   Future<void> _refreshRoomNameFilter(IwayMapController controller) async {
     if (!_isPolygonLayersEnabled) return;
     final filter = _roomNameFilter();
-    final json = jsonEncode(filter);
+    final sectionFilter = _sectionNameFilter();
+    final json = jsonEncode([filter, sectionFilter]);
     if (json == _roomNameFilterJson) return;
     _roomNameFilterJson = json;
     try {
       await controller.setFilter(_roomNameLayerId, filter);
+      await controller.setFilter(_sectionNameLayerId, sectionFilter);
     } catch (e) {
       _roomNameFilterJson = null;
       print('room name filter failed: $e');
@@ -7878,7 +7885,7 @@ class IwayMapProvider extends BaseMapProvider {
       _polygonSourceId,
       _sectionNameLayerId,
       _layerProps(_sectionNameLayerId, _sectionNameLayerProps),
-      filter: ['has', 'patchLabel'],
+      filter: _sectionNameFilter(),
       enableInteraction: false,
     );
   }
@@ -8183,6 +8190,7 @@ class IwayMapProvider extends BaseMapProvider {
       _layerReAdders[_sectionNameLayerId] = () => _addSectionNameLayer(controller);
 
       _isPolygonLayersEnabled = true;
+      if (_mapFaded) await _addMapFadeLayer(controller);
       await _applyLayerPolicy(controller);
 
       if (_polygons.isNotEmpty) {
@@ -9556,21 +9564,53 @@ class IwayMapProvider extends BaseMapProvider {
     );
   }
 
-  Future<void> addMapFade(controller) async {
-    await controller.setLayerProperties(
-      _patchAbovePolygonLayerId,
-      _layerProps(_patchAbovePolygonLayerId, (op) => FillLayerProperties(
-        visibility: _visibility(_patchAbovePolygonLayerId),
-        fillOpacity: op(0.5),
-        fillColor: "#FFFFFF",
-        fillOutlineColor: ["get", "strokeColor"],
-      )),
-    );
+  /// Whether the route's map fade is on.
+  bool _mapFaded = false;
+
+  /// The white wash [addMapFade] lays over the venue, as strong as the MapLibre
+  /// provider's. A layer of its own and not a recoloured
+  /// [_patchAbovePolygonLayerId]: that one lies under the furniture, and this
+  /// map draws a fill under any 3D layer below all the rooms.
+  final String _mapFadeLayerId = 'map-fade-layer';
+
+  @override
+  Future<void> addMapFade(controller) => _setMapFaded(controller, true);
+
+  @override
+  Future<void> removeMapFade(controller) => _setMapFaded(controller, false);
+
+  Future<void> _setMapFaded(dynamic controller, bool faded) async {
+    if (controller is! IwayMapController || _mapFaded == faded) return;
+    _mapFaded = faded;
+    // A route is still drawn when its fade cannot be.
+    try {
+      if (faded) {
+        await _addMapFadeLayer(controller);
+      } else {
+        await controller.removeLayer(_mapFadeLayerId);
+      }
+    } catch (e) {
+      print('map fade failed: $e');
+    }
   }
 
-  Future<void> removeMapFade(controller) async {
-    print("removeMapFade");
-    await _refreshPatchAboveOpacity(controller, screenSize: _screenSize);
+  Future<void> _addMapFadeLayer(IwayMapController controller) async {
+    if (!_isPolygonLayersEnabled) return; // enablePolygonLayers adds it
+    try {
+      await controller.removeLayer(_mapFadeLayerId);
+    } catch (_) {}
+    await controller.addFillLayer(
+      _polygonSourceId,
+      _mapFadeLayerId,
+      const FillLayerProperties(fillColor: '#FFFFFF', fillOpacity: 0.5),
+      filter: [
+        "all",
+        ["to-boolean", ["get", "boundary"]],
+        ["!", ["has", "height"]],
+        ["!", ["to-boolean", ["get", "hasPattern"]]],
+      ],
+      enableInteraction: false,
+    );
   }
 
   // ---------------------------------------------------------------------------
