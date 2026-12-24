@@ -49,10 +49,10 @@ void main() {
 
       final now = await _disc(sharp, pixelRatio);
       final before = await _disc(old, 1);
-      expect(now.left, closeTo(before.left, 1));
-      expect(now.top, closeTo(before.top, 1));
-      expect(now.right, closeTo(before.right, 1));
-      expect(now.bottom, closeTo(before.bottom, 1));
+      expect(now.width, closeTo(before.width, 1));
+      expect(now.height, closeTo(before.height, 1));
+      expect(now.center.dx, closeTo(0, 0.5));
+      expect(now.center.dy, closeTo(0, 0.5));
 
       final pixels = (await sharp.toByteData())!;
       final x = sharp.width ~/ 2;

@@ -1148,7 +1148,8 @@ class IwayMapProvider extends BaseMapProvider {
             }
           },
           onCameraIdle: () async {
-            if (_previewTicker != null) return _refreshSignsInPreview();
+            // Every step of a preview reports the camera as settled.
+            if (_previewTicker != null) return;
             if (_controller != null) {
               try {
                 if (_allCornerFeatures.isNotEmpty ||
@@ -1216,6 +1217,20 @@ class IwayMapProvider extends BaseMapProvider {
           minMaxZoomPreference: MinMaxZoomPreference(
               _iwayOptions.minZoom ?? 0.0, _iwayOptions.maxZoom ?? 25.5),
           logoViewMargins: const Point(50, 5),
+        ),
+        // A preview's source marker. The camera keeps it at one place on the
+        // screen, so it is drawn there, over the map: moving it in the map's
+        // data makes the map rebuild its layers at every step, which jerks.
+        Positioned.fill(
+          child: IgnorePointer(
+            child: ValueListenableBuilder<Offset?>(
+              valueListenable: _previewSourceAt,
+              builder: (_, at, __) => at == null
+                  ? const SizedBox.shrink()
+                  : CustomPaint(
+                      painter: SourceMarkerPainter(at, _sourceMarkerRadius)),
+            ),
+          ),
         ),
       ],
     );
@@ -1332,6 +1347,26 @@ class IwayMapProvider extends BaseMapProvider {
   Completer<void>? _previewEnd;
   void Function()? _previewTouchListener;
 
+  /// Where on the screen a preview has the route's source marker; null while
+  /// none runs, and the marker is at the start of the route.
+  final ValueNotifier<Offset?> _previewSourceAt = ValueNotifier(null);
+
+  bool _isSourceMarker(GeoJsonMarker marker) =>
+      marker.assetPath == LandmarkAssetType.source.assetPath;
+
+  /// Its radius on the screen, as the priority layer draws it.
+  double get _sourceMarkerRadius {
+    final size = _symbols.where(_isSourceMarker).firstOrNull?.imageSize;
+    return (size?.width ?? 10) / 2 * markerBakeRatio * _kPriorityIconSize * _kIconScale;
+  }
+
+  /// Leaves the source marker at the start out of the map while a preview has
+  /// it, or draws it again.
+  Future<void> _refreshSourceMarker(IwayMapController controller) =>
+      setGeoJsonSource(controller, _symbols, _clusterSourceId,
+          selectedMarkerId: selectedLocation?.marker?.id,
+          scheduleSettleRepushes: false);
+
   @override
   Future<bool> previewPath(dynamic controller, List<MapLocation> points) async {
     if (controller is! IwayMapController || _routeStyle.preview == false) return false;
@@ -1370,16 +1405,32 @@ class IwayMapProvider extends BaseMapProvider {
       await controller.animateCamera(cameraAt(0), duration: approach);
       if (!await goesOnAfter(approach)) return false;
 
+      // Before it sets off, as each of these makes the map rebuild its layers.
+      // The zoom stays the same on the way, and with it the signs that fit.
+      await _refreshCornerVisibility(controller);
+      if (run != _previewRun) return false;
+      if (_symbols.any(_isSourceMarker)) {
+        final start = preview.poseAt(0).location;
+        final at = await controller
+            .toScreenLocation(LatLng(start.latitude, start.longitude));
+        if (run != _previewRun) return false;
+        if (at.x.isFinite && at.y.isFinite) {
+          _previewSourceAt.value = Offset(at.x.toDouble(), at.y.toDouble());
+          await _refreshSourceMarker(controller);
+          if (run != _previewRun) return false;
+        }
+      }
+
       final total = preview.duration.inMicroseconds;
-      var sending = false;
+      var sending = 0;
       _previewTicker = Ticker((elapsed) {
-        // The last position is still on its way: leave this one out.
-        if (sending) return;
-        sending = true;
+        // The map is behind: leave this position out.
+        if (sending > 2) return;
+        sending++;
         controller
             .moveCamera(cameraAt(elapsed.inMicroseconds / total))
             .catchError((_) => null)
-            .whenComplete(() => sending = false);
+            .whenComplete(() => sending--);
       })
         ..start();
       if (!await goesOnAfter(preview.duration + const Duration(milliseconds: 600))) {
@@ -1424,23 +1475,29 @@ class IwayMapProvider extends BaseMapProvider {
     _previewTouchListener = null;
     _previewEnd?.complete();
     _previewEnd = null;
+    if (_previewSourceAt.value == null) return;
+    _previewSourceAt.value = null;
+    final controller = _controller;
+    if (controller != null) {
+      unawaited(_refreshSourceMarker(controller).catchError((_) {}));
+    }
   }
 
-  DateTime _previewSignsDrawn = DateTime.fromMillisecondsSinceEpoch(0);
-
-  /// Every step of a preview reports the camera as settled. Only the route's
-  /// signs follow it, now and then; the rest waits for the end.
-  void _refreshSignsInPreview() {
-    final now = DateTime.now();
-    if (_controller == null || now.difference(_previewSignsDrawn).inMilliseconds < 500) return;
-    _previewSignsDrawn = now;
-    unawaited(_refreshCornerVisibility(_controller!).catchError((_) {}));
-  }
+  EdgeInsets _contentInsets = EdgeInsets.zero;
 
   @override
   Future<void> setContentInsets(dynamic controller, EdgeInsets insets, {bool animated = true}) async {
     if (controller is IwayMapController) {
       await controller.updateContentInsets(insets, animated);
+      // The camera's target moves to the middle of what is left uncovered.
+      final change = insets - _contentInsets;
+      _contentInsets = insets;
+      final at = _previewSourceAt.value;
+      if (at != null) {
+        _previewSourceAt.value = at +
+            Offset((change.left - change.right) / 2,
+                (change.top - change.bottom) / 2);
+      }
     }
   }
 
@@ -2713,6 +2770,7 @@ class IwayMapProvider extends BaseMapProvider {
           ? symbols
               .where((m) =>
                   _passesMarkerTypeFilter(m) &&
+                  !(_previewSourceAt.value != null && _isSourceMarker(m)) &&
                   (m.id == selectedMarkerId || _markerInHighlight(m)))
               .toList(growable: false)
           : symbols;
@@ -2946,6 +3004,10 @@ class IwayMapProvider extends BaseMapProvider {
           ])
             Timer(delay, () async {
               if (!_isClusteringEnabled) return;
+              // It would jerk; the end of the preview draws them again.
+              if (sourceID == _clusterSourceId &&
+                  _previewTicker != null &&
+                  _previewSourceAt.value != null) return;
               print(
                   "settle re-push firing for $sourceID after ${delay.inMilliseconds}ms");
               try {
@@ -2997,6 +3059,7 @@ class IwayMapProvider extends BaseMapProvider {
                     ? snapshot
                         .where((m) =>
                             _passesMarkerTypeFilter(m) &&
+                            !(_previewSourceAt.value != null && _isSourceMarker(m)) &&
                             (m.id == selectedMarkerId || _markerInHighlight(m)))
                         .toList(growable: false)
                     : snapshot;
@@ -6213,7 +6276,7 @@ class IwayMapProvider extends BaseMapProvider {
           );
           return true;
         }
-        if (marker.assetPath == LandmarkAssetType.source.assetPath) {
+        if (_isSourceMarker(marker)) {
           // Drawn at the pixels it covers on screen. The shared bake below made
           // it about 30 px wide, which the priority layer then stretched.
           final double pixelRatio = _kPriorityIconSize *
