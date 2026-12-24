@@ -1459,6 +1459,37 @@ class UnifiedMarkerCreator {
     return data!.buffer.asUint8List();
   }
 
+  /// The route's start marker, a blue dot in a white disc with a navy ring,
+  /// drawn as shapes so it is sharp at any size. [pixelRatio] is the image
+  /// pixels per logical pixel; pass the same value to addImage.
+  ///
+  /// The empty label slot [createUnifiedMarker] leaves below source.png is kept,
+  /// so the marker shows at the same size and place as that bake.
+  Future<Uint8List> createSourceMarker({
+    required double diameter,
+    required double pixelRatio,
+  }) async {
+    const double margin = 2.0; // createUnifiedMarker's strokeWidth
+    const double labelSlot = 14.5 * 0.2 * 2; // its pill padding at 14.5
+    final double scale = markerBakeRatio * pixelRatio;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(scale);
+    final double r = diameter / 2;
+    final centre = Offset(margin + r, margin + r);
+    void disc(double radius, Color color) => canvas.drawCircle(
+        centre, radius, Paint()..color = color..isAntiAlias = true);
+    disc(r * 0.975, const Color(0xFF0B1B3A));
+    disc(r * 0.9, Colors.white);
+    disc(r * 0.6, const Color(0xFF1688FF));
+
+    final image = await recorder.endRecording().toImage(
+        ((diameter + margin * 2) * scale).ceil(),
+        ((diameter + margin * 2 + labelSlot) * scale).ceil());
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    image.dispose();
+    return data!.buffer.asUint8List();
+  }
+
   /// Image pixels per logical pixel of [createSignBoard]: show it at 1 / this.
   static const double signBoardRatio = 3.0;
 

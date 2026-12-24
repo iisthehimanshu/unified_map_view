@@ -64,12 +64,16 @@ class _BakedMarkerIcon {
 
   final Offset anchor;
 
+  /// Image pixels per logical pixel of the bytes above, as addImage takes it.
+  final double pixelRatio;
+
   const _BakedMarkerIcon({
     required this.main,
     required this.smallIconId,
     required this.anchor,
     this.small,
     this.selected,
+    this.pixelRatio = 1,
   });
 }
 
@@ -6012,9 +6016,10 @@ class IwayMapProvider extends BaseMapProvider {
     String name,
     Uint8List bytes, [
     bool sdf = false,
+    double pixelRatio = 1,
   ]) {
     return RenderingUtilities.retryOnStyleNotReady(
-        () => controller.addImage(name, bytes, sdf));
+        () => controller.addImage(name, bytes, sdf, pixelRatio));
   }
 
   /// Wraps [IwayMapController.addSymbolLayer] with the same retry.
@@ -6065,12 +6070,15 @@ class IwayMapProvider extends BaseMapProvider {
     final String mainId = _markerContentKey(marker);
     final bool mainAlreadyUp = _registeredMainIconIds.contains(mainId);
     await Future.wait([
-      if (!mainAlreadyUp) _addImageSafe(controller, _dbgReg(mainId), baked.main),
-      if (smallBytes != null)
-        _addImageSafe(controller, _dbgReg(baked.smallIconId), smallBytes),
-      if (baked.selected != null && !mainAlreadyUp)
+      if (!mainAlreadyUp)
         _addImageSafe(
-            controller, _dbgReg("$mainId-selected"), baked.selected!),
+            controller, _dbgReg(mainId), baked.main, false, baked.pixelRatio),
+      if (smallBytes != null)
+        _addImageSafe(controller, _dbgReg(baked.smallIconId), smallBytes, false,
+            baked.pixelRatio),
+      if (baked.selected != null && !mainAlreadyUp)
+        _addImageSafe(controller, _dbgReg("$mainId-selected"), baked.selected!,
+            false, baked.pixelRatio),
     ]);
     if (!mainAlreadyUp) _registeredMainIconIds.add(mainId);
     if (smallBytes != null) _registeredSmallIconIds.add(baked.smallIconId);
@@ -6201,6 +6209,27 @@ class IwayMapProvider extends BaseMapProvider {
               main: logo.icon,
               smallIconId: marker.id,
               anchor: logo.anchor,
+            ),
+          );
+          return true;
+        }
+        if (marker.assetPath == LandmarkAssetType.source.assetPath) {
+          // Drawn at the pixels it covers on screen. The shared bake below made
+          // it about 30 px wide, which the priority layer then stretched.
+          final double pixelRatio = _kPriorityIconSize *
+              _kIconScale *
+              ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
+          await _registerBakedIcon(
+            controller,
+            marker,
+            _BakedMarkerIcon(
+              main: await creator.createSourceMarker(
+                diameter: (marker.imageSize ?? const Size(10, 10)).width,
+                pixelRatio: pixelRatio,
+              ),
+              smallIconId: marker.id,
+              anchor: const Offset(0.5, 0.5),
+              pixelRatio: pixelRatio,
             ),
           );
           return true;
@@ -6422,6 +6451,9 @@ class IwayMapProvider extends BaseMapProvider {
   /// share of their image. Was 0.8; reduced on request so the icons sit
   /// lighter on the plan. Label spacing below the icon follows it.
   static const double _kMarkerIconSize = 0.4;
+
+  /// `iconSize` of the priority pins (route start, destination).
+  static const double _kPriorityIconSize = 1.5;
 
   /// Base size of a selected icon marker before the selection bump
   /// ([_kSelectedMarkerRestScale]); kept the same step above the resting
@@ -7226,7 +7258,7 @@ class IwayMapProvider extends BaseMapProvider {
             "case",
             ["has", "signBoard"],
             1 / UnifiedMarkerCreator.signBoardRatio,
-            1.5 * _kIconScale,
+            _kPriorityIconSize * _kIconScale,
           ],
           // A sign stands on its pole; the pins are centred.
           iconAnchor: ["case", ["has", "signBoard"], "bottom", "center"],
