@@ -227,6 +227,10 @@ class UnifiedMapController extends ChangeNotifier {
         await currentProviderImplementation
             .setFade(_currentMapController, false);
       }
+      if (_categoryMarkerIds != null) {
+        await currentProviderImplementation.setCategoryMarkerIds(
+            _currentMapController, _categoryMarkerIds);
+      }
       if (_markerTypeFilter != null) {
         await currentProviderImplementation.setMarkerTypeFilter(
             _currentMapController, _markerTypeFilter);
@@ -417,6 +421,18 @@ class UnifiedMapController extends ChangeNotifier {
   Future<void> clearAllMarkersAllowOverlap() async {
     if (_currentMapController == null) return;
     await currentProviderImplementation.clearAllMarkersAllowOverlap(_currentMapController);
+  }
+
+  Set<String>? _categoryMarkerIds;
+
+  /// Filter existing markers by landmark or polygon ID. Null restores
+  /// the normal markers, including markers loaded after this call.
+  Future<void> showCategoryMarkers(Set<String>? ids) async {
+    _categoryMarkerIds = ids == null ? null : Set.of(ids);
+    if (_currentMapController != null) {
+      await currentProviderImplementation.setCategoryMarkerIds(
+          _currentMapController, _categoryMarkerIds);
+    }
   }
 
   /// The landmark types currently drawn, or null when every type is drawn.
@@ -1019,10 +1035,14 @@ class UnifiedMapController extends ChangeNotifier {
     }
   }
 
-  Future<void> toggle3DView() async {
+  Future<void> setImmersive(bool enabled) async {
+    if (_currentMapController == null || _config.immersive == enabled) return;
     await currentProviderImplementation.toggle3DView(_currentMapController);
+    _config = _config.copyWith(immersive: enabled);
     notifyListeners();
   }
+
+  Future<void> toggle3DView() => setImmersive(!_config.immersive);
 
   /// Annotation Controller
   String? get focusedBuilding => _annotationController.focusedBuilding;

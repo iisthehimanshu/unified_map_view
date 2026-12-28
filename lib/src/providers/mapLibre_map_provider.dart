@@ -98,6 +98,8 @@ class MaplibreMapProvider extends BaseMapProvider {
   SelectedLocation? selectedLocation;
 
   final String _clusterSourceId = 'markers-source';
+  Set<String>? _categoryMarkerIds;
+  EdgeInsets _contentInsets = EdgeInsets.zero;
   final String _normalTextMarkerLayerId = 'normalText-markers-layer';
   final String _normalIconMarkerLayerId = 'normalIcon-markers-layer';
   final String _customRenderingMarkerLayerId = 'customRendering-markers-layer';
@@ -1343,6 +1345,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   @override
   Future<void> setContentInsets(dynamic controller, EdgeInsets insets, {bool animated = true}) async {
     if (controller is MapLibreMapController) {
+      _contentInsets = insets;
       await controller.updateContentInsets(insets, animated);
     }
   }
@@ -2650,7 +2653,8 @@ class MaplibreMapProvider extends BaseMapProvider {
       // rotation source carries the user puck, which is not host content and
       // must never be filtered away.
       final visible = sourceID == _clusterSourceId
-          ? symbols.where(_passesMarkerTypeFilter).toList(growable: false)
+          ? symbols.where((m) => _passesMarkerTypeFilter(m) &&
+              (_categoryMarkerIds == null || _isCategoryMarker(m))).toList(growable: false)
           : symbols;
 
       // Diagnostic for the type filter. Deliberately does NOT report
@@ -2797,15 +2801,10 @@ class MaplibreMapProvider extends BaseMapProvider {
         await _ensureMarkerDotImages(controller, visible);
       }
       final features = buildFeatures(visible);
-
-
-      await controller.setGeoJsonSource(
-        sourceID,
-        {
-          "type": "FeatureCollection",
-          "features": features,
-        },
-      );
+      await controller.setGeoJsonSource(sourceID, {
+        "type": "FeatureCollection",
+        "features": features,
+      });
 
       // Self-heal: a fresh setGeoJson call is what makes MapLibre 0.26.2
       // redo symbol layout/placement for a source — it's what tapping a
@@ -2888,12 +2887,18 @@ class MaplibreMapProvider extends BaseMapProvider {
                     }
                   }
                 }
+                if (sourceID == _clusterSourceId && _categoryMarkerIds != null) {
+                  await setGeoJsonSource(controller, _symbols, _clusterSourceId,
+                      scheduleSettleRepushes: false);
+                  return;
+                }
                 // Re-filtered, not just rebuilt: the type filter may have
                 // changed since this timer was armed, and a re-push must not
                 // resurrect a marker the host has since hidden.
                 final refreshed = sourceID == _clusterSourceId
                     ? snapshot
-                        .where(_passesMarkerTypeFilter)
+                        .where((m) => _passesMarkerTypeFilter(m) &&
+                            (_categoryMarkerIds == null || _isCategoryMarker(m)))
                         .toList(growable: false)
                     : snapshot;
                 if (sourceID == _clusterSourceId) {
@@ -3215,6 +3220,29 @@ class MaplibreMapProvider extends BaseMapProvider {
     // Re-push whatever carries colour, so the new shade is written in.
     if (_polygons.isNotEmpty) await _updatePolygonSource(controller);
     if (_lines.isNotEmpty) await _updatePolylineSource(controller);
+  }
+
+  bool _isCategoryMarker(GeoJsonMarker marker) {
+    final ids = _categoryMarkerIds;
+    if (ids == null) return false;
+    final key = GeoJsonUtils.extractKeyValueMap(marker.id);
+    return ids.contains(marker.id) ||
+        ids.contains(key['id']) || ids.contains(key['polyId']) ||
+        ids.contains(marker.properties?['polyId']);
+  }
+
+  @override
+  Future<void> setCategoryMarkerIds(dynamic controller, Set<String>? ids) async {
+    _categoryMarkerIds = ids == null ? null : Set.of(ids);
+    for (final timers in _settleTimers.values) {
+      for (final timer in timers) {
+        timer.cancel();
+      }
+    }
+    if (controller is MapLibreMapController) {
+      await setGeoJsonSource(controller, _symbols, _clusterSourceId,
+          scheduleSettleRepushes: false);
+    }
   }
 
   /// Whether [marker] survives the active [_markerTypeFilter].
@@ -6646,8 +6674,11 @@ class MaplibreMapProvider extends BaseMapProvider {
             ["literal", [0, 1.2 * _kNativeMarkerScale]],
             ["literal", [0, 1.2 * _kNativeMarkerScale]]
           ],
-          iconAllowOverlap: false,
+          iconAllowOverlap: true,
+          iconIgnorePlacement: true,
           textAllowOverlap: false,
+          iconOptional: false,
+          textOptional: true,
           // Hidden under a patch like the other venue markers.
           iconOpacity: _markerOpacity(op),
           textOpacity: _markerOpacity(op),
@@ -8013,6 +8044,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         );
       }
 
+
       MapLocation? center;
       double? targetZoom;
       CameraBound? bounds;
@@ -8073,7 +8105,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           await Future.delayed(const Duration(milliseconds: 450));
           // Phase 2: slow, eased pull-back that fits the whole enclosure.
           await fitCameraToBounds(controller, bounds!);
-        } else if (marker != null && !zoomToMarkerOnSelect) {
+        } else if (marker != null && !zoomToMarkerOnSelect && _categoryMarkerIds == null) {
           // Plain marker tap: select + enlarge in place, no camera move.
         } else if (bounds != null) {
           await fitCameraToBounds(controller, bounds);
@@ -8244,13 +8276,14 @@ class MaplibreMapProvider extends BaseMapProvider {
     );
 
     await _awaitWebViewport(controller);
+    final margin = _contentInsets == EdgeInsets.zero ? 50.0 : 16.0;
     await controller.animateCamera(
       CameraUpdate.newLatLngBounds(
         bounds,
-        left: 50,
-        top: 50,
-        right: 50,
-        bottom: 50,
+        left: margin + _contentInsets.left,
+        top: margin + _contentInsets.top,
+        right: margin + _contentInsets.right,
+        bottom: margin + _contentInsets.bottom,
       ),
       duration: const Duration(milliseconds: 2000),
     );

@@ -76,6 +76,10 @@ abstract class BaseMapProvider {
   /// Turn the temporary overlap override OFF for every marker it was set on.
   Future<void> clearAllMarkersAllowOverlap(dynamic controller) async {}
 
+  /// Show existing landmark markers in a dedicated category layer.
+  /// Null restores the normal marker layers.
+  Future<void> setCategoryMarkerIds(dynamic controller, Set<String>? ids) async {}
+
   /// Draw only the markers whose landmark type CONTAINS one of [types].
   ///
   /// Pass null to clear the filter and draw every marker again. Source and

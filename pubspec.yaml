@@ -30,10 +30,10 @@ dependencies:
   # moving branch could change what's stored on users' devices unannounced.
   # Keep the same ref as navigation_sdk, or pub can't resolve both.
   data_repository:
-    git:
-      url: https://github.com/iisthehimanshu/Data_Repository.git
-      ref: main
-#    path: ../Data_Repository
+#    git:
+#      url: https://github.com/iisthehimanshu/Data_Repository.git
+#      ref: main
+    path: /Users/macmini/StudioProjects/GitHub/Data_Repository
   hive_flutter: ^1.1.0
   # Renders the CMS marker-style artwork (shape and icon SVGs) when baking
   # marker images; see lib/src/markerStyles.

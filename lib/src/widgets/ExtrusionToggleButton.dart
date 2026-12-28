@@ -27,24 +27,22 @@ class _ExtrusionToggleButtonState extends State<ExtrusionToggleButton> {
 
   @override
   Widget build(BuildContext context) {
-    return SafeArea(
-      child: FloatingActionButton(
-        onPressed: () {
-          setState(() {
-            immersive = !immersive;
-          });
-          widget.controller.toggle3DView();
-        },
-        backgroundColor: Colors.white,
-        foregroundColor: widget.color,
-        shape: const CircleBorder(),
-        elevation: 4,
-        child: Text(
-          immersive ? "3D" : "2D",
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: widget.color
-          ),
+    return FloatingActionButton(
+      onPressed: () {
+        setState(() {
+          immersive = !immersive;
+        });
+        widget.controller.toggle3DView();
+      },
+      backgroundColor: Colors.white,
+      foregroundColor: widget.color,
+      shape: const CircleBorder(),
+      elevation: 4,
+      child: Text(
+        immersive ? "3D" : "2D",
+        style: TextStyle(
+          fontWeight: FontWeight.bold,
+          color: widget.color
         ),
       ),
     );
