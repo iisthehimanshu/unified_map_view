@@ -237,8 +237,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: main
-      resolved-ref: "98c43ebf8daff20fc596c37725a517dafef9f052"
+      ref: iway-api
+      resolved-ref: d7ead4ea346f12f4dbe8d77b200caedfe8686895
       url: "https://github.com/Kanika1609/iway_indoor_map.git"
     source: git
     version: "0.5.0"
