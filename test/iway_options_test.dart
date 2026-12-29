@@ -1,9 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:unified_map_view/src/feature_config.dart';
 import 'package:unified_map_view/src/models/iway_options.dart';
 import 'package:unified_map_view/src/models/map_style_config.dart';
-import 'package:unified_map_view/src/providers/iway_map_provider.dart';
 
 void main() {
   test('the route block is read from a config file', () {
@@ -81,10 +81,23 @@ iway:
     final config = MapStyleConfig.parse(
         File('docs/map_config.example.yaml').readAsStringSync());
     expect(config.warnings.where((w) => w.startsWith('iway')), isEmpty);
-    const code = IwayMapProvider.iwayConfig;
+    const code = FeatureConfig.iway;
     final file = config.iway!;
     expect(file.route!.color, code.route!.color);
+    expect(file.route!.width, code.route!.width);
+    expect(file.route!.edgeColor, code.route!.edgeColor);
     expect(file.route!.edgeWidth, code.route!.edgeWidth);
+    expect(file.route!.highlight, code.route!.highlight);
+    expect(file.route!.preview, code.route!.preview);
+    expect(file.route!.dots, code.route!.dots);
+    expect(file.route!.hideBehindWalls, code.route!.hideBehindWalls);
+    expect(file.lifts!.combine, code.lifts!.combine);
+    expect(file.lifts!.showNames, code.lifts!.showNames);
+    expect(file.sections!.tint, code.sections!.tint);
+    expect(file.signs!.turns, code.signs!.turns);
+    expect(file.signs!.start, code.signs!.start);
+    expect(file.signs!.destination, code.signs!.destination);
+    expect(file.signs!.floorChanges, code.signs!.floorChanges);
     expect(file.lifts!.combineRadius, code.lifts!.combineRadius);
     expect(file.sections!.floorLightness, code.sections!.floorLightness);
     expect(file.sections!.roomDarkness, code.sections!.roomDarkness);
@@ -93,18 +106,29 @@ iway:
   });
 
   test('lifts, sections and signs merge field by field', () {
-    const base = IwayMapProvider.iwayConfig;
+    const base = FeatureConfig.iway;
     final changed = base.merge(const IwayOptions(
-      lifts: IwayLiftStyle(combine: false),
+      lifts: IwayLiftStyle(combine: true),
       sections: IwaySectionStyle(roomDarkness: 0.4),
-      signs: IwaySignStyle(start: false),
+      signs: IwaySignStyle(start: true),
     ));
-    expect(changed.lifts!.combine, isFalse);
+    expect(changed.lifts!.combine, isTrue);
     expect(changed.lifts!.badgeColor, base.lifts!.badgeColor);
-    expect(changed.sections!.tint, isTrue);
+    expect(changed.sections!.tint, base.sections!.tint);
     expect(changed.sections!.roomDarkness, 0.4);
-    expect(changed.signs!.start, isFalse);
-    expect(changed.signs!.turns, isTrue);
+    expect(changed.signs!.start, isTrue);
+    expect(changed.signs!.turns, base.signs!.turns);
     expect(changed.route!.color, base.route!.color);
+  });
+
+  test('every iway extra is off by default, as on the MapLibre map', () {
+    const c = FeatureConfig.iway;
+    expect(c.roomLabels, IwayRoomLabels.upright);
+    expect(c.patchLabels, IwayRoomLabels.upright);
+    expect([
+      c.route!.highlight, c.route!.preview, c.route!.dots, c.route!.hideBehindWalls,
+      c.signs!.turns, c.signs!.start, c.signs!.destination, c.signs!.floorChanges,
+      c.lifts!.combine, c.sections!.tint,
+    ], everyElement(isFalse));
   });
 }

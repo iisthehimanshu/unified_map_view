@@ -1459,6 +1459,79 @@ class UnifiedMarkerCreator {
     return data!.buffer.asUint8List();
   }
 
+  /// [createDirectionArrow] in the middle of a strip [width] pixels long: the
+  /// arrow and the gap to the next, repeated along a line.
+  Future<Uint8List> createDirectionArrowStrip({required double width, double size = 32.0}) async {
+    final codec = await ui.instantiateImageCodec(await createDirectionArrow(size: size));
+    final arrow = (await codec.getNextFrame()).image;
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawImage(arrow, Offset(((width - size) / 2).roundToDouble(), 0), Paint());
+    final image = await recorder.endRecording().toImage(max(width, size).round(), size.round());
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    arrow.dispose();
+    image.dispose();
+    return data!.buffer.asUint8List();
+  }
+
+  /// The blue callout naming a turn or floor change, its tail at the bottom
+  /// centre. Drawn by the MapLibre and the iway map alike.
+  Future<Uint8List> createTurnBubble(String label) async {
+    const double ratio = 2.0;
+    
+    /// Scale factor to reduce the entire bubble size on web (was too large there)
+    /// Native apps look fine at full size, so we only scale on web
+    final double bubbleScaleFactor = kIsWeb ? 0.5 : 1.0;
+    
+    final textPainter = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: TextStyle(
+          fontSize: 14 * ratio,
+          fontWeight: FontWeight.w600,
+          color: Colors.white,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+
+    const paddingH = 16.0, paddingV = 10.0, tailH = 10.0;
+    final w = (textPainter.width + paddingH * 2 * ratio) * bubbleScaleFactor;
+    final bubbleH = (textPainter.height + paddingV * 2 * ratio) * bubbleScaleFactor;
+    final h = (textPainter.height + paddingV * 2 * ratio + tailH * ratio) * bubbleScaleFactor;
+
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    
+    // Scale the canvas to reduce the entire bubble (web only)
+    canvas.scale(bubbleScaleFactor);
+
+    final bubbleRect = Rect.fromLTWH(0, 0, w / bubbleScaleFactor, bubbleH / bubbleScaleFactor);
+    final rrect = RRect.fromRectAndRadius(bubbleRect, Radius.circular(10 * ratio));
+
+    canvas.drawRRect(
+      rrect.shift(Offset(0, 2 * ratio)),
+      Paint()
+        ..color = const Color(0x33000000)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, 3 * ratio),
+    );
+
+    final bgPaint = Paint()..color = const Color(0xFF1A73E8);
+    canvas.drawRRect(rrect, bgPaint);
+
+    final tailPath = Path()
+      ..moveTo(w / bubbleScaleFactor / 2 - 6 * ratio, bubbleH / bubbleScaleFactor - 1)
+      ..lineTo(w / bubbleScaleFactor / 2 + 6 * ratio, bubbleH / bubbleScaleFactor - 1)
+      ..lineTo(w / bubbleScaleFactor / 2, h / bubbleScaleFactor)
+      ..close();
+    canvas.drawPath(tailPath, bgPaint);
+
+    textPainter.paint(canvas, Offset(paddingH * ratio, paddingV * ratio));
+
+    final img = await recorder.endRecording().toImage(w.ceil(), h.ceil());
+    final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
+    return byteData!.buffer.asUint8List();
+  }
+
   /// The route's start marker, a blue dot in a white disc with a navy ring,
   /// drawn as shapes so it is sharp at any size. [pixelRatio] is the image
   /// pixels per logical pixel; pass the same value to addImage.

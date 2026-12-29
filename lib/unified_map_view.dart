@@ -16,6 +16,9 @@ import 'package:unified_map_view/src/data/data_repository_bridge.dart';
 // Enums
 export 'src/enums/map_provider.dart';
 
+// Features on/off
+export 'src/feature_config.dart';
+
 // Models
 export 'src/models/map_config.dart';
 export 'src/models/map_location.dart';

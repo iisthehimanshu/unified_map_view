@@ -16,6 +16,8 @@ import 'package:unified_map_view/src/models/CameraBound.dart';
 import 'package:unified_map_view/src/models/camera_position.dart';
 import 'package:unified_map_view/src/models/selectedLocation.dart';
 import '../utils/UnifiedMarkerCreator.dart';
+import '../utils/landmark_look.dart';
+import '../utils/marker_dot.dart';
 import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
@@ -23,10 +25,13 @@ import '../utils/route_overlay.dart';
 import '../utils/route_preview.dart';
 import '../utils/route_proximity.dart';
 import '../utils/section_tint.dart';
+import '../utils/turn_arrows.dart';
+import '../utils/zoom_tiers.dart';
 import '../enums/Theme.dart';
 import '../VenueManager/VenueData.dart';
 import 'base_map_provider.dart';
 import '../models/map_config.dart';
+import '../feature_config.dart';
 import '../models/iway_options.dart';
 import '../models/map_location.dart';
 import '../models/geojson_models.dart';
@@ -85,83 +90,8 @@ class _BakedMarkerIcon {
 /// Set [IwayMapProvider.markerSelectionAnimationStyle] to one of the other
 /// values when you actually want the tap animation.
 class IwayMapProvider extends BaseMapProvider {
-  // ══════════════════════════════════════════════════════════════════════════
-  //  IWAY CONFIG — change the values here.
-  // ══════════════════════════════════════════════════════════════════════════
-  static const IwayOptions iwayConfig = IwayOptions(
-    // Room names: IwayRoomLabels.flat    -> lying flat, fitted inside each room
-    //             IwayRoomLabels.upright -> normal upright labels
-    roomLabels: IwayRoomLabels.flat,
-
-    // Section patch names, same two choices, independent of roomLabels.
-    patchLabels: IwayRoomLabels.flat,
-
-    // Camera tilt (degrees, 0..60) when switching to 3D.
-    tilt3D: 45,
-
-    // Zoom limits.
-    minZoom: 0,
-    maxZoom: 25.5,
-
-    // Light on the 3D rooms (null = package default).
-    light: null,
-    // light: IwayLight(anchor: 'viewport', position: [1.15, 210, 30], color: '#ffffff', intensity: 0.5),
-
-    // Gestures (null = keep MapConfig's settings).
-    gestures: null,
-    // gestures: IwayGestures(rotate: true, tilt: true, zoom: true, scroll: true, doubleTapZoom: true),
-
-    // The route: highlight covers the map away from it, dots move along it.
-    // Hosts change these live with UnifiedMapController.setRouteStyle,
-    // and everything here with UnifiedMapController.setIwayOptions.
-    route: IwayRouteStyle(
-      highlight: true,
-      highlightRadius: 6, // metres around the route that stay clear
-      highlightDim: 0.5, // 0..1, how strongly the rest is covered
-      highlightColor: '#FFFFFF', // with this: white fades, black darkens
-      highlightHidesMarkers: true, // no markers or room names out there
-      preview: true, // the camera moves along a new route once
-      dots: true,
-      dotSpeed: 1.1, // 0 = still
-      dotColor: '#FFFFFF',
-      color: '#1688FF',
-      width: null, // pixels; null = the width the SDK asks for
-      edgeColor: '#0B1B3A',
-      edgeWidth: 1.5, // 0 = no edge
-      hideBehindWalls: true,
-    ),
-
-    // Lifts standing together draw as one icon with their count.
-    lifts: IwayLiftStyle(
-      combine: true,
-      combineRadius: 10, // metres
-      badgeColor: '#30577D',
-      showNames: false, // a lift's name before it is selected
-    ),
-
-    // The section's colour on its floor and rooms once zoomed in.
-    sections: IwaySectionStyle(
-      tint: true,
-      floorLightness: 0.7, // 0..1, 1 = white
-      roomDarkness: 0.15, // 0..1, 1 = black
-    ),
-
-    // Sign boards along the route.
-    signs: IwaySignStyle(
-      turns: true,
-      start: true, // "You are here"
-      destination: true, // false = the destination pin
-      floorChanges: true, // lift / stairs / escalator
-      minTurnAngle: 35, // degrees
-      minZoom: 18, // turn and floor-change signs are hidden below it
-      boardColor: '#0B3FA8',
-      accentColor: '#F59A0B', // edge and arrow
-      destinationColor: '#16A34A',
-    ),
-  );
-  // ══════════════════════════════════════════════════════════════════════════
-
-  IwayMapProvider() : _iwayOptions = iwayConfig;
+  /// Starts from [FeatureConfig.iway], the file to change its features in.
+  IwayMapProvider() : _iwayOptions = FeatureConfig.iway;
 
   IwayMapController? _controller;
   final List<GeoJsonMarker> _symbols = [];
@@ -196,7 +126,14 @@ class IwayMapProvider extends BaseMapProvider {
   final String _animatedMarkerSourceId = 'animated-marker-source';
   final String _animatedMarkerLayerId = 'animated-marker-layer';
   final String _sectionMarkerLayerId = 'section-markers-layer';
+  /// Building names, drawn with the patch above each building.
   final String _patchAboveMarkerLayerId = 'patch-above-markers-layer';
+  /// The campus name, drawn with the patch above the campus.
+  final String _patchAboveCampusMarkerLayerId =
+      'patch-above-campus-markers-layer';
+  /// Plain landmark markers that lost their collision, drawn as dots (see
+  /// Layer 2c in [enableMarkerLayers]).
+  final String _markerDotLayerId = 'marker-dots-layer';
   final String _subSectionMarkerLayerId = 'subSection-markers-layer';
   final String _overlapOverrideMarkerLayerId = 'overlap-override-markers-layer';
 
@@ -248,6 +185,9 @@ class IwayMapProvider extends BaseMapProvider {
   final String _selectedExtrudedPolygonLayerId = 'selected-extruded-polygon-layer';
   final String _patchBelowPolygonLayerId = 'patch-below-polygon-layer';
   final String _patchAbovePolygonLayerId = 'patch-above-polygon-layer';
+  /// Patch drawn over the campus, under the building patches.
+  final String _patchAboveCampusPolygonLayerId =
+      'patch-above-campus-polygon-layer';
   final String _sectionPolygonLayerId = 'section-polygon-layer';
 
   /// The section's colour, lightened, on the floor under its rooms. Seen once
@@ -258,6 +198,9 @@ class IwayMapProvider extends BaseMapProvider {
   /// 3D rooms inside a section: their own layer so they can hide while the
   /// section patch is drawn (the renderer fades whole layers, not features).
   final String _extrudedSectionPolygonLayerId = 'extruded-section-polygon-layer';
+
+  /// Rooms with a height that stand in a section the data does not put them in.
+  final String _extrudedInSectionPolygonLayerId = 'extruded-in-section-polygon-layer';
 
   /// The basemap raster layer declared in [osmRasterStyle]. Named here so
   /// greyscale can set raster-saturation on it.
@@ -309,7 +252,17 @@ class IwayMapProvider extends BaseMapProvider {
   /// bend, so it is skipped entirely when the route geometry is unchanged —
   /// which is the case on every grey-overlay add/remove during navigation.
   String? _cornerFeaturesSignature;
+  /// The sign boards.
   final String _turnBubbleLayerId = 'turn-bubble-layer';
+
+  /// The MapLibre map's turn arrows and callouts, drawn while the sign boards
+  /// for turns or floor changes are off.
+  final String _pathBigArrowLayerId = 'path-big-arrow-layer';
+  final String _turnCalloutLayerId = 'turn-callout-layer';
+
+  /// The MapLibre map's small arrows along the route, drawn while the moving
+  /// dots are off.
+  final String _pathArrowLayerId = 'path-arrow-layer';
   final String _pathSolidLayerId = 'path-solid-polyline-layer';
   final String _pathOutlineLayerId = 'path-solid-outline-polyline-layer';
   final String _pathDashedLayerId = 'path-dashed-polyline-layer';
@@ -342,6 +295,8 @@ class IwayMapProvider extends BaseMapProvider {
     _sectionNameLayerId: MapLayer.sectionLabels,
     _subSectionMarkerLayerId: MapLayer.subSectionLabels,
     _patchAboveMarkerLayerId: MapLayer.venueLabel,
+    _patchAboveCampusMarkerLayerId: MapLayer.venueLabel,
+    _markerDotLayerId: MapLayer.landmarkMarkers,
     // polygons
     _normalPolygonLayerId: MapLayer.rooms,
     _patternPolygonLayerId: MapLayer.rooms,
@@ -351,9 +306,11 @@ class IwayMapProvider extends BaseMapProvider {
     // _patchAbovePolygonLayerId: MapLayer.venueBoundary,
     _extrudedPolygonLayerId: MapLayer.extrusions,
     _extrudedSectionPolygonLayerId: MapLayer.extrusions,
+    _extrudedInSectionPolygonLayerId: MapLayer.extrusions,
     // polylines
     _pathSolidLayerId: MapLayer.routeLine,
     _pathDotsLayerId: MapLayer.routeLine,
+    _pathArrowLayerId: MapLayer.routeLine,
     _pathOutlineLayerId: MapLayer.routeLine,
     _pathDashedLayerId: MapLayer.routeLine,
     _greyOverlayLayerId: MapLayer.routeTraveled,
@@ -478,7 +435,7 @@ class IwayMapProvider extends BaseMapProvider {
   /// For the call sites that build their property set OUTSIDE [_layerProps] and
   /// so have not been through [_withStyleOverrides] already — the ones that
   /// deliberately push a PARTIAL set: the native branch of
-  /// [_refreshMarkerLayerMinZooms], and greyscale's raster saturation. A partial
+  /// [_pushZoomTiers], and greyscale's raster saturation. A partial
   /// push must still carry the host's overrides, or it silently undoes them
   /// until the next full re-apply.
   ///
@@ -662,7 +619,10 @@ class IwayMapProvider extends BaseMapProvider {
   bool _isFurnitureExtrusionAdded = false;
 
   Size? _screenSize;
-  double? _fadeOutZoom;
+
+  /// Zoom the venue's campus patch goes at, on this map's scale; the other
+  /// tiers follow from it ([_zoomTiers]). Null until its polygons are known.
+  double? _campusZoom;
 
   // ---------------------------------------------------------------------------
   // Priority collision key
@@ -694,7 +654,7 @@ class IwayMapProvider extends BaseMapProvider {
   // ---------------------------------------------------------------------------
 
   /// Captured from [buildMap]'s config, because `config` is a parameter there
-  /// rather than a field and [_refreshPatchAboveOpacity] — which is where the
+  /// rather than a field and [_pushZoomTiers] — which is where the
   /// venue actually finishes drawing — cannot reach it.
   void Function()? _onVenueRenderedCb;
 
@@ -742,7 +702,7 @@ class IwayMapProvider extends BaseMapProvider {
                 config.initialLocation.mapLocation.latitude,
                 config.initialLocation.mapLocation.longitude,
               ),
-              zoom: config.initialLocation.zoom,
+              zoom: _toMapZoom(config.initialLocation.zoom),
               tilt: config.initialLocation.tilt,
               bearing: config.initialLocation.bearing
           ),
@@ -790,69 +750,58 @@ class IwayMapProvider extends BaseMapProvider {
                 // layers are already excluded by MapLibre's own query, so
                 // `visible: false` implies untappable for free.
                 //
-                // Zoom-aware: while the section patches are up, the markers
-                // grouped under a sectionId are faded to 0 but still placed, so
-                // they are left out of the query (the text layer mixes both
-                // kinds, so its sectioned features are filtered out below), and
-                // the section labels — not otherwise tappable — are added.
+                // Zoom-aware (see [ZoomTiers]): a landmark covered by a section
+                // or a patch is faded to 0 but still placed, so the query is
+                // filtered down to the landmarks drawn at this zoom. A query
+                // filter applies to every layer in the call, so the location
+                // pucks — never covered — are queried on their own.
                 final zoom = controller.cameraPosition?.zoom;
-                final sectionShown = _sectionShownAt(zoom);
-                final sectionIdHidden = _sectionIdMarkersHiddenAt(zoom);
-                // Zoomed out under the boundary patch, every venue marker has
-                // faded out too; only the location pucks stay tappable.
-                final underPatch = _underBoundaryPatchAt(zoom);
-                final tappableMarkerLayers = <String>[
-                  if (!sectionIdHidden && !underPatch) _normalTextMarkerLayerId,
-                  if (!sectionIdHidden && !underPatch)
+                final tiers = _zoomTiers;
+                bool markersShown(bool underSection) =>
+                    zoom == null ||
+                    tiers.markerShownAt(zoom, underSection: underSection) >= 0.5;
+                final sectionShown =
+                    zoom != null && tiers.sectionShownAt(zoom) >= 0.5;
+                final tappableLandmarkLayers = <String>[
+                  // Markers under a section never show without the others.
+                  if (markersShown(false)) ...[
+                    _normalTextMarkerLayerId,
                     "$_normalIconMarkerLayerId-withSectionId",
-                  if (sectionShown) _sectionMarkerLayerId,
-                  if (!underPatch) ...[
                     "$_normalIconMarkerLayerId-withoutSectionId",
+                    // A marker shown as its dot is tapped through the dot.
+                    _markerDotLayerId,
                     _fixedMarkerLayerId,
                     _customRenderingMarkerLayerId,
                     _priorityMarkerLayerId,
                   ],
+                ].where(_tapAllowedForLayer).toList();
+                final tappablePuckLayers = <String>[
                   _rotationMarkerLayerId,
                   _faceUserMarkerLayerId,
+                  // Section labels are drawn exactly while the sections are.
+                  if (sectionShown) _sectionMarkerLayerId,
                 ].where(_tapAllowedForLayer).toList();
 
                 // An empty layer list is NOT "query nothing" — MapLibre drops
                 // the `layers` option entirely and queries the whole style,
                 // basemap raster included. Skip the call instead.
-                final layerFeatures = tappableMarkerLayers.isEmpty
+                final landmarkFeatures = tappableLandmarkLayers.isEmpty
                     ? const <dynamic>[]
                     : await controller.queryRenderedFeatures(
                         point,
-                        tappableMarkerLayers,
+                        tappableLandmarkLayers,
+                        markersShown(true)
+                            ? null
+                            : ["!", ["to-boolean", ["get", "sectionId"]]],
+                      );
+                final puckFeatures = tappablePuckLayers.isEmpty
+                    ? const <dynamic>[]
+                    : await controller.queryRenderedFeatures(
+                        point,
+                        tappablePuckLayers,
                         null,
                       );
-                // The text layer's unsectioned markers stay tappable. Queried
-                // on its own because a query filter applies to every layer in
-                // the call, and the other layers' sectionId markers (fixed,
-                // custom-rendering, …) are not hidden. It is the top-most
-                // marker layer, so its hits go first.
-                final textFeatures = sectionIdHidden &&
-                        !underPatch &&
-                        _tapAllowedForLayer(_normalTextMarkerLayerId)
-                        ? await controller.queryRenderedFeatures(
-                            point,
-                            [_normalTextMarkerLayerId],
-                            ["!", ["to-boolean", ["get", "sectionId"]]],
-                          )
-                        : const <dynamic>[];
-                // Custom-rendering markers inside a section are faded out
-                // under its patch too, so their hits are dropped here.
-                bool hiddenCustom(dynamic f) {
-                  final p = f is Map ? f['properties'] : null;
-                  return sectionIdHidden &&
-                      p is Map &&
-                      p['customRendering'] == true &&
-                      p['sectionId'] == true;
-                }
-                final markerFeatures = [
-                  ...textFeatures,
-                  ...layerFeatures.where((f) => !hiddenCustom(f)),
-                ];
+                final markerFeatures = [...landmarkFeatures, ...puckFeatures];
 
                 print("queryRenderedFeatures count: ${markerFeatures.length}");
 
@@ -890,16 +839,21 @@ class IwayMapProvider extends BaseMapProvider {
                   }
                 }
 
-                // Under the boundary patch the rooms have faded out with the
-                // markers, but the hit test runs on the in-memory shapes, not on
-                // what is drawn — so stop here, before both polygon paths below
-                // (the hit test and the rendered-feature fallthrough).
-                if (underPatch) return;
+                // The hit test runs on the in-memory shapes, not on what is
+                // drawn, so a room hidden under its section or the campus
+                // patch is skipped — on both polygon paths below.
+                bool polygonShown(GeoJsonPolygon p) =>
+                    zoom == null ||
+                    tiers.roomShownAt(zoom,
+                            underSection: _hasSectionId(p.properties)) >=
+                        0.5;
 
                 final tappedPolygon = _hitTestPolygons(
                   coordinates.latitude,
                   coordinates.longitude,
-                  allow: (p) => _tapAllowedForGroup(_polygonGroupFor(p)),
+                  allow: (p) =>
+                      _tapAllowedForGroup(_polygonGroupFor(p)) &&
+                      polygonShown(p),
                 );
 
                 print("tappedPolygon.id ${tappedPolygon?.id}");
@@ -924,6 +878,7 @@ class IwayMapProvider extends BaseMapProvider {
                   if (polygonId != null &&
                       !polygonId.toLowerCase().contains("boundary")) {
                     final matched = _findPolygonById(polygonId, polygonId);
+                    if (matched != null && !polygonShown(matched)) return;
                     _selectFromTap(
                       controller,
                       polygonId,
@@ -967,6 +922,9 @@ class IwayMapProvider extends BaseMapProvider {
               _cornerFeaturesSignature = null;
               // Registered path arrow is wiped too.
               await _loadPathDotsImage(_controller!);
+              await _loadPathArrowImages(_controller!);
+              _registeredSignBoardIds.clear();
+              _registeredTurnImageIds.clear();
               // Same for the shared label-less icons. The baked bytes in
               // _bakedIconCache stay valid — only the addImage() registration
               // is gone — so the rebake pass below is upload-only.
@@ -1126,7 +1084,7 @@ class IwayMapProvider extends BaseMapProvider {
                 // is not done loading" race [_retryIfStyleLoading] retries,
                 // now possible again if that retry's own bound is exceeded)
                 // was uncaught, which aborted the rest of this callback —
-                // screenSize/_refreshPatchAboveOpacity below would silently
+                // screenSize/_applyZoomTiers below would silently
                 // never run. Furniture failing is cosmetic; skipping the
                 // patch-above refresh is not, so this is best-effort same as
                 // the icon rebake above.
@@ -1138,7 +1096,7 @@ class IwayMapProvider extends BaseMapProvider {
                 }
               }
               _screenSize = MediaQuery.of(context).size;
-              await _refreshPatchAboveOpacity(_controller!, screenSize: _screenSize);
+              await _applyZoomTiers(_controller!);
             }
           },
           onCameraIdle: () async {
@@ -1181,7 +1139,7 @@ class IwayMapProvider extends BaseMapProvider {
                       latitude: target.latitude,
                       longitude: target.longitude,
                     ),
-                    zoom: zoom,
+                    zoom: _toHostZoom(zoom),
                     bearing: bearing,
                     tilt: tilt
                 );
@@ -1196,10 +1154,14 @@ class IwayMapProvider extends BaseMapProvider {
             }
           },
           // Fires every frame the camera is moving (gesture or animated follow).
-          // Kept trivial — just a timestamp — so cosmetic per-frame work elsewhere
+          // Kept trivial — a timestamp and one zoom check — so cosmetic per-frame work elsewhere
           // can back off while the map is in motion. `trackCameraPosition: true`
           // already streams these events, so handling them adds no channel traffic.
-          onCameraMove: (_) => _lastCameraMove = DateTime.now(),
+          onCameraMove: (position) {
+            _lastCameraMove = DateTime.now();
+            final c = _controller;
+            if (c != null) unawaited(_syncSectionedMarkers(c, position.zoom));
+          },
           myLocationEnabled: config.showUserLocation,
           myLocationTrackingMode: MyLocationTrackingMode.none,
           compassEnabled: false,
@@ -1209,7 +1171,7 @@ class IwayMapProvider extends BaseMapProvider {
           zoomGesturesEnabled: _iwayOptions.gestures?.zoom ?? config.zoomControlsEnabled,
           doubleClickZoomEnabled: _iwayOptions.gestures?.doubleTapZoom,
           minMaxZoomPreference: MinMaxZoomPreference(
-              _iwayOptions.minZoom ?? 0.0, _iwayOptions.maxZoom ?? 25.5),
+              _iwayOptions.minZoom ?? 0.0, _iwayOptions.maxZoom ?? 23.0 + _zoomShift),
           logoViewMargins: const Point(50, 5),
         ),
         // A preview's source marker. The camera keeps it at one place on the
@@ -1276,7 +1238,7 @@ class IwayMapProvider extends BaseMapProvider {
       await controller.moveCamera(
         CameraUpdate.newLatLngZoom(
           LatLng(location.latitude, location.longitude),
-          zoom,
+          _toMapZoom(zoom),
         ),
       );
     }
@@ -1312,7 +1274,7 @@ class IwayMapProvider extends BaseMapProvider {
         CameraUpdate.newCameraPosition(
           CameraPosition(
             target: LatLng(location.latitude, location.longitude),
-            zoom: zoom,
+            zoom: _toMapZoom(zoom),
             bearing: bearing ?? current?.bearing ?? 0.0,
             tilt: tilt ?? current?.tilt ?? 0.0,
           ),
@@ -1323,7 +1285,7 @@ class IwayMapProvider extends BaseMapProvider {
       await controller.animateCamera(
         CameraUpdate.newLatLngZoom(
           LatLng(location.latitude, location.longitude),
-          zoom,
+          _toMapZoom(zoom),
         ),
         duration: effectiveDuration,
       );
@@ -1351,7 +1313,7 @@ class IwayMapProvider extends BaseMapProvider {
   /// Its radius on the screen, as the priority layer draws it.
   double get _sourceMarkerRadius {
     final size = _symbols.where(_isSourceMarker).firstOrNull?.imageSize;
-    return (size?.width ?? 10) / 2 * markerBakeRatio * _kPriorityIconSize * _kIconScale;
+    return (size?.width ?? 10) / 2 * markerBakeRatio / _mapLibreImageRatio * _kPriorityIconSize;
   }
 
   /// Leaves the source marker at the start out of the map while a preview has
@@ -1363,7 +1325,7 @@ class IwayMapProvider extends BaseMapProvider {
 
   @override
   Future<bool> previewPath(dynamic controller, List<MapLocation> points) async {
-    if (controller is! IwayMapController || _routeStyle.preview == false) return false;
+    if (controller is! IwayMapController || !previewsRoute) return false;
     stopPathPreview();
     final preview = RoutePreview(points);
     if (preview.length < 5) return false;
@@ -1378,8 +1340,7 @@ class IwayMapProvider extends BaseMapProvider {
     }
 
     // The map's zoom counts the screen's own pixels: a denser screen needs more.
-    final zoom = preview.zoom +
-        log(ui.PlatformDispatcher.instance.views.first.devicePixelRatio) / ln2;
+    final zoom = preview.zoom + _zoomShift;
     CameraUpdate cameraAt(double t) {
       final pose = preview.poseAt(t);
       return CameraUpdate.newCameraPosition(CameraPosition(
@@ -1521,6 +1482,16 @@ class IwayMapProvider extends BaseMapProvider {
       controller.animateCamera(CameraUpdate.tiltTo(targetTilt)),
     ]);
 
+    // These rooms' opacity differs between 2D and 3D.
+    if (_isPolygonLayersEnabled) {
+      final ids = [
+        _extrudedSectionPolygonLayerId,
+        _selectedExtrudedPolygonLayerId,
+      ];
+      _reAddedState.removeWhere((id, _) => ids.contains(id));
+      await _applyLayerPolicy(controller, only: ids, force: true);
+    }
+
     // Entry pins are 2D-only.
     try {
       await controller.setLayerProperties(
@@ -1528,8 +1499,8 @@ class IwayMapProvider extends BaseMapProvider {
         _layerProps(
             _fixedMarkerLayerId,
             (op) => _fixedMarkerLayerProps(
-                  iconOpacity: op(_markerVenueFade()),
-                  textOpacity: op(_markerVenueFade()),
+                  iconOpacity: _mixedMarkerOpacity(op),
+                  textOpacity: _mixedMarkerOpacity(op),
                   visibility: _visibility(_fixedMarkerLayerId,
                       internalVisible: !isEnabled),
                 )),
@@ -1547,6 +1518,9 @@ class IwayMapProvider extends BaseMapProvider {
   /// How the route is drawn right now.
   IwayRouteStyle get _routeStyle =>
       _iwayOptions.route ?? const IwayRouteStyle();
+
+  /// Whether [previewPath] does anything: [IwayRouteStyle.preview].
+  bool get previewsRoute => _routeStyle.preview != false;
 
   IwayLiftStyle get _liftStyle => _iwayOptions.lifts ?? const IwayLiftStyle();
   IwaySectionStyle get _sectionStyle =>
@@ -1580,7 +1554,7 @@ class IwayMapProvider extends BaseMapProvider {
     await applyIwayOptions(controller, IwayOptions(roomLabels: labels));
   }
 
-  /// Room names lie flat in each room (default) or use the upright labels.
+  /// Room names lie flat in each room or use the upright labels.
   bool get _flatRoomLabels => _iwayOptions.roomLabels != IwayRoomLabels.upright;
 
   /// How section patch names are drawn right now.
@@ -1603,7 +1577,7 @@ class IwayMapProvider extends BaseMapProvider {
     await applyIwayOptions(controller, IwayOptions(patchLabels: labels));
   }
 
-  /// Section patch names lie flat in each patch (default) or stay upright.
+  /// Section patch names lie flat in each patch or stay upright.
   bool get _flatPatchLabels => _iwayOptions.patchLabels != IwayRoomLabels.upright;
 
   @override
@@ -1640,7 +1614,7 @@ class IwayMapProvider extends BaseMapProvider {
     // The route's line, dots and highlight.
     if (options.route != null) {
       final ids = [
-        _pathOutlineLayerId, _pathSolidLayerId, _pathDotsLayerId,
+        _pathOutlineLayerId, _pathSolidLayerId, _pathDotsLayerId, _pathArrowLayerId,
         _pathDashedLayerId, _greyOverlayLayerId,
       ];
       try {
@@ -1648,7 +1622,7 @@ class IwayMapProvider extends BaseMapProvider {
         // Pushed again once the layers exist, if they are being created now.
         _everApplied.addAll(ids);
         await _applyLayerPolicy(controller, only: ids, force: true);
-        if (_mapFaded) await _addMapFadeLayer(controller);
+        if (_mapFaded) await _pushZoomTiers(controller);
         await _refreshHighlightContents(controller);
       } catch (e) {
         print('iway options: route style failed: $e');
@@ -1815,186 +1789,155 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  /// Upper zoom edge for the flat "section" fill (the coloured campus patches
-  /// that sit on top of the buildings). At this zoom the patches are gone and
-  /// the buildings show unobstructed; they ramp out over the 0.2 levels below
-  /// it. The *lower* edge is not fixed — the patches stay visible all the way
-  /// down until the "<venue name>" boundary layer fades in, then hand off to
-  /// it. Tune per venue via `_iwayProvider.sectionLayerMaxZoom = ...`
-  /// before the map is built.
-  double sectionLayerMaxZoom = 18.0;
+  // ---------------------------------------------------------------------------
+  // Zoom tiers — which of rooms, sections, building patches and the campus
+  // patch is drawn at a zoom, as on the MapLibre provider. See [ZoomTiers].
+  // ---------------------------------------------------------------------------
 
-  /// Fallback lower edge used only before the venue's real fit zoom is known
-  /// (i.e. for the section layer's initial creation, before
-  /// [_refreshPatchAboveOpacity] runs).
-  double sectionLayerMinZoom = 15.0;
-
-  /// Zoom at which plain building-name labels (text-only markers, and the
-  /// icon+text markers grouped under a sectionId) start to appear. Was a hard
-  /// 18.0; lowered so the building name is already readable while the coloured
-  /// section patch is still up (the patch spans up to [sectionLayerMaxZoom]).
-  double buildingLabelMinZoom = 17.0;
-
-  /// Inverse of the section fill's zoom-out ramp: 0 while the section patches
-  /// are drawn, rising to the layer's normal opacity as they fade away.
-  ///
-  /// Flat polygons sit below the section layer, so the opaque patch covers
-  /// them by itself. The furniture 3D models and the icon markers grouped
-  /// under a `sectionId` sit ABOVE it and would otherwise draw on top of the
-  /// patch, so they fade out on this curve instead. Mirrors the stops pushed
-  /// by [_refreshPatchAboveOpacity] (`fadeOutZoom + _kSectionHideFrom →
-  /// + _kSectionHideTo`); before that has run it mirrors the section layer's
-  /// creation ramp (17 → 17.5).
-  ///
-  /// `op` sits on the top stop only, like the section layer, so a host opacity
-  /// override sets the strength once the section is gone without making the
-  /// layer show through the patch. With the zoom fade off the section ramp is
-  /// flattened too, so there is nothing to fade against and the layer stays up.
-  Object? _hiddenUnderSectionOpacity(_OpacityResolver op) {
-    final window = _sectionHideWindow();
-    if (window == null) return op(1.0);
-    final (start, end) = window;
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      start, 0.0,
-      end, op(1.0),
-    ];
+  /// The tiers in force: the venue's, minus what would cover the selection.
+  ZoomTiers get _zoomTiers {
+    // Before the venue is known: a placeholder one, as on MapLibre.
+    final t = ZoomTiers.from(_campusZoom ?? 15.0 + _zoomShift,
+        hasCampus: _hasCampus, fade: _fadeEnabled);
+    final selected = selectedLocation;
+    if (selected == null) return t;
+    final id = (selected.polygon?.id ?? selected.marker?.id) as String;
+    final type = (selected.polygon?.properties?['type'] ??
+            selected.marker?.properties?['type'])
+        ?.toString();
+    return t.forSelection(type, onCampus: _isCampusFeature(id));
   }
 
-  /// The zoom span over which the section patch fades out (and the layers
-  /// hidden under it fade in), or null when the zoom fade is off.
-  (double, double)? _sectionHideWindow() {
-    if (!_fadeEnabled) return null;
-    final z = _fadeOutZoom;
-    return z == null ? (17.0, 17.5) : (z + _kSectionHideFrom, z + _kSectionHideTo);
+  @visibleForTesting
+  ZoomTiers get zoomTiersInForce => _zoomTiers;
+
+  void _setSelectedLocation(
+      IwayMapController controller, SelectedLocation? selection) {
+    final before = _zoomTiers;
+    selectedLocation = selection;
+    if (_zoomTiers == before) return;
+    _pushZoomTiers(controller)
+        .catchError((Object e) => print('zoom tiers for selection failed: $e'));
   }
 
-  /// Where the section patches fade out (and section rooms, section markers
-  /// and the furniture inside sections fade in), past the boundary patch's
-  /// fade zoom.
-  static const double _kSectionHideFrom = 1.5;
-  static const double _kSectionHideTo = 2.0;
+  /// Whether the venue has a campus patch to hand over to, as last applied by
+  /// [_applyZoomTiers].
+  bool _hasCampus = true;
 
-  /// The section layers' zoom ramp: in as the boundary patch goes
-  /// (fadeOutZoom - 0.5 → fadeOutZoom), out over the section hide window.
-  /// Stops stay strictly ascending when that window starts at fadeOutZoom.
-  List<Object?> _sectionRamp(double fadeOutZoom, Object? peak) => [
-        "interpolate", ["linear"], ["zoom"],
-        fadeOutZoom - 0.5, 0.0,
-        fadeOutZoom, peak,
-        if (_kSectionHideFrom > 0) ...[fadeOutZoom + _kSectionHideFrom, peak],
-        fadeOutZoom + _kSectionHideTo, 0.0,
-      ];
+  bool _computeHasCampus() => _polygons.any((p) =>
+      p.properties?['type']?.toString().toLowerCase() == 'boundary' &&
+      _isCampusFeature(p.id));
 
-  /// Fade tying a layer to the boundary patch ("patch above"): 0 once the
-  /// patch is fully drawn (`fadeOutZoom - 0.5`), rising to [base] where the
-  /// patch has gone (`fadeOutZoom`) — the patch's own ramp, inverted. Below
-  /// the venue fit zoom the venue reads as the single patch, so the polygons
-  /// and markers it replaces fade out as it fades in, instead of showing
-  /// through or around it.
-  ///
-  /// `op` wraps [base], the top of the ramp, so an override sets how strong
-  /// the layer is above the patch without bringing it back under it. Before
-  /// the fit zoom is known, or with the zoom fade off (the patch's ramp is
-  /// flattened too), the layer keeps [base] at every zoom.
-  Object? _underPatchOpacity(_OpacityResolver op, Object? base) {
-    final z = _fadeOutZoom;
-    if (!_fadeEnabled || z == null) return op(base);
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      z - 0.5, 0.0,
-      z, op(base),
-    ];
+  /// Whether the feature with composite key [id] belongs to the campus.
+  bool _isCampusFeature(String id) {
+    final campus = campusBuildingId;
+    if (campus == null) return false;
+    return GeoJsonUtils.extractKeyValueMap(id)['buildingID'] == campus;
   }
 
-  /// Whether the markers faded by [_hiddenUnderSectionOpacity] /
-  /// [_withSectionIdHidden] are (mostly) invisible at [zoom], so taps should
-  /// pass through them. An opacity-0 symbol is still placed and still returned
-  /// by queryRenderedFeatures, so the fade alone does not stop the tap.
-  /// Switches at the midpoint of the fade window.
-  bool _sectionIdMarkersHiddenAt(double? zoom) {
-    final window = _sectionHideWindow();
-    if (window == null || zoom == null) return false;
-    final (start, end) = window;
-    return zoom < (start + end) / 2;
+  /// Whether the data puts this landmark in a section (see GeoJsonLoader).
+  static bool _hasSectionId(Map? properties) {
+    final id = properties?['sectionId']?.toString() ?? '';
+    return id.isNotEmpty && id.toLowerCase() != 'null';
   }
 
-  /// Whether the section patches and their labels are on screen at [zoom], so
-  /// tapping one should select it. The upper edge is the same midpoint as
-  /// [_sectionIdMarkersHiddenAt]; below the venue fit zoom the boundary patch
-  /// is drawn over the sections, so they stop taking taps there too. With the
-  /// zoom fade off the section ramp is flat, so they are always tappable.
-  bool _sectionShownAt(double? zoom) {
-    final window = _sectionHideWindow();
-    if (window == null) return true;
-    if (zoom == null) return false;
-    final (start, end) = window;
-    if (zoom >= (start + end) / 2) return false;
-    final fit = _fadeOutZoom;
-    return fit == null || zoom >= fit - 0.25;
+  static const List<dynamic> _kOnCampus = ["to-boolean", ["get", "campus"]];
+
+  // `op` sits on the shown value only in all of these, so a host opacity
+  // override sets how strong a layer is without drawing it through a cover.
+
+  /// Markers: gone where their section or building patch is drawn.
+  Object? _markerOpacity(_OpacityResolver op) =>
+      _zoomTiers.markerOpacity(op(1.0));
+
+  /// The same for a layer whose sectioned markers pop out halfway through
+  /// their fade ([_markerFilter]) and do not fade, as on MapLibre.
+  Object? _mixedMarkerOpacity(_OpacityResolver op) =>
+      _zoomTiers.revealedFrom(_zoomTiers.building, op(1.0));
+
+  /// Base filters of the layers that hold markers under a section, by layer
+  /// id; recorded by [_markerFilter].
+  final Map<String, List<Object>> _markerBaseFilters = {};
+
+  /// The layer whose sectioned markers fade all the way ([_markerOpacity]).
+  String get _fadingMarkerLayerId => "$_normalIconMarkerLayerId-withSectionId";
+
+  /// Whether the layers now leave out their sectioned markers: that one, and
+  /// all the others.
+  ({bool fading, bool mixed}) _sectionedMarkersDropped =
+      (fading: false, mixed: false);
+
+  /// [base] for a marker layer, without its sectioned markers while they are
+  /// dropped ([_syncSectionedMarkers]).
+  List<Object> _markerFilter(String layerId, List<Object> base) {
+    _markerBaseFilters[layerId] = base;
+    final dropped = layerId == _fadingMarkerLayerId
+        ? _sectionedMarkersDropped.fading
+        : _sectionedMarkersDropped.mixed;
+    return dropped
+        ? <Object>["all", base, ["!", ["to-boolean", ["get", "sectionId"]]]]
+        : base;
   }
 
-  /// [base] — a constant or a linear zoom `interpolate` — with features
-  /// flagged `sectionId` additionally hidden under the section patch.
-  ///
-  /// For layers that mix sectioned and unsectioned markers (the text-only
-  /// layer), where the whole-layer [_hiddenUnderSectionOpacity] would hide
-  /// every marker. `zoom` may only appear in a top-level interpolate, so the
-  /// two curves cannot be combined with a `case` around two ramps; instead
-  /// both are sampled at the union of their stops and each stop's output picks
-  /// per feature. Unsectioned features get exactly [base], `op`-wrapped as
-  /// before; sectioned ones get it scaled by the section-hide curve, which
-  /// keeps an override from making them show through the patch.
-  Object? _withSectionIdHidden(_OpacityResolver op, Object base) {
-    final window = _sectionHideWindow();
-    if (window == null) return op(base);
-    final (start, end) = window;
-
-    final baseStops = <(double, double)>[];
-    if (base is List && base.isNotEmpty && base[0] == "interpolate") {
-      for (var i = 3; i + 1 < base.length; i += 2) {
-        baseStops.add(((base[i] as num).toDouble(), (base[i + 1] as num).toDouble()));
+  /// Drops the markers under a section from their layers as they fade out, and
+  /// takes them back as they fade in: halfway, except in the layer that fades
+  /// all the way. A marker at opacity 0 is still placed, and would knock out
+  /// the ones that are drawn. Cheap to call on every camera move: it only
+  /// talks to the map when that changes.
+  Future<void> _syncSectionedMarkers(
+      IwayMapController controller, double? zoom) async {
+    if (zoom == null) return;
+    final shown = _zoomTiers.markerShownAt(zoom, underSection: true);
+    final drop = (fading: shown <= 0.0, mixed: shown < 0.5);
+    final before = _sectionedMarkersDropped;
+    if (drop == before) return;
+    _sectionedMarkersDropped = drop;
+    for (final e in _markerBaseFilters.entries.toList()) {
+      final fading = e.key == _fadingMarkerLayerId;
+      if (fading ? drop.fading == before.fading : drop.mixed == before.mixed) {
+        continue;
       }
-    } else {
-      baseStops.add((0.0, (base as num).toDouble()));
-    }
-    double eval(List<(double, double)> stops, double z) {
-      if (z <= stops.first.$1) return stops.first.$2;
-      for (var i = 1; i < stops.length; i++) {
-        final (z1, v1) = stops[i];
-        if (z <= z1) {
-          final (z0, v0) = stops[i - 1];
-          return v0 + (v1 - v0) * (z - z0) / (z1 - z0);
-        }
+      try {
+        await controller.setFilter(e.key, _markerFilter(e.key, e.value));
+      } catch (_) {
+        // Layer not on the map (yet / any more) — its next add reads the flag.
       }
-      return stops.last.$2;
     }
-    final sectionStops = [(start, 0.0), (end, 1.0)];
-
-    final zooms = {
-      for (final s in baseStops) s.$1,
-      start,
-      end,
-    }.toList()
-      ..sort();
-    final expr = <dynamic>["interpolate", ["linear"], ["zoom"]];
-    double? last;
-    for (final z in zooms) {
-      if (last != null && z - last < 1e-6) continue;
-      last = z;
-      final b = eval(baseStops, z);
-      final h = eval(sectionStops, z);
-      final Object? sectioned = h <= 0.0
-          ? 0.0
-          : h >= 1.0
-              ? op(b)
-              : ["*", h, op(b)];
-      expr
-        ..add(z)
-        ..add(["case", ["to-boolean", ["get", "sectionId"]], sectioned, op(b)]);
-    }
-    return expr;
   }
+
+  /// Flat rooms: under the patches, and out of the way of their own section.
+  Object? _roomOpacity(_OpacityResolver op, Object base) =>
+      _zoomTiers.roomOpacity(op(base));
+
+  /// Rooms drawn as 3D blocks.
+  Object? _blockOpacity(_OpacityResolver op, _RoomBlocks blocks) =>
+      _zoomTiers.blockOpacity(op(1.0),
+          underSection: blocks != _RoomBlocks.open,
+          patched: !_mapFaded,
+          flat: !_config.immersive && blocks == _RoomBlocks.ownSection);
+
+  /// Furniture: fine detail, hidden from the section tier down.
+  Object? _furnitureOpacity(_OpacityResolver op) =>
+      _zoomTiers.revealedFrom(_zoomTiers.section, op(1.0));
+
+  /// While a route fades the map its white wash stands in for the patches
+  /// ([addMapFade]), so none covers the route.
+  Object? _buildingPatchOpacity(_OpacityResolver op) =>
+      _mapFaded ? 0.0 : _zoomTiers.buildingPatchOpacity(op(1.0));
+
+  Object? _campusPatchOpacity(_OpacityResolver op) =>
+      _mapFaded ? 0.0 : _zoomTiers.campusPatchOpacity(op(1.0));
+
+  /// [color] of a floor, room or section as drawn now: half washed out to
+  /// white while a route fades the map ([addMapFade]), like the white patch the
+  /// MapLibre provider lays over them. Mixed into their colours and not drawn
+  /// over them, because here a fill cannot come between the rooms and the
+  /// furniture, which keeps its colour. The route's own highlight, when on,
+  /// covers the map instead.
+  Object _venueColor(Object color) =>
+      _mapFaded && _routeStyle.highlight == false
+          ? ['interpolate', ['linear'], 0.5, 0, color, 1, '#FFFFFF']
+          : color;
 
   /// Animation played when a marker is tapped / selected. Defaults to
   /// [MarkerSelectionAnimationStyle.none] (highlight only, no motion) — set
@@ -2181,6 +2124,8 @@ class IwayMapProvider extends BaseMapProvider {
                 'iconScaleFactor': scale,
                 'iconShake': shakeDeg,
                 'labelScale': labelScale,
+                if (LandmarkLook.labelColorOf(marker) != null)
+                  'labelColor': LandmarkLook.labelColorOf(marker),
                 'iconH': _markerIconHeightPx[marker.id] ?? _kDefaultIconHeightPx,
                 // Custom-rendering markers bake their label into the icon, so
                 // the animated layer must not draw ["get","title"] on top of
@@ -2804,13 +2749,6 @@ class IwayMapProvider extends BaseMapProvider {
         // marker cannot divide by zero.
         final biasDenominator = list.isEmpty ? 1 : list.length;
 
-        // Section patches. While they are drawn, every marker except the
-        // entries/exits hides (see `hasSectionId` below).
-        final sectionPatches = _polygons
-            .where((p) =>
-                p.properties?['type']?.toString().toLowerCase() == 'section' &&
-                p.points.length >= 3)
-            .toList();
         return list.indexed.map((entry) {
           final (index, marker) = entry;
           final group = groupOf[marker.id];
@@ -2834,17 +2772,7 @@ class IwayMapProvider extends BaseMapProvider {
               : (marker.anchor?.dx == 0.5 && marker.anchor?.dy == 0.5)
                   ? "center"
                   : "bottom";
-          // `sectionId` here means "hidden while the section patches are
-          // drawn". Every ordinary marker is, wherever it stands: lifts,
-          // stairs and washrooms mostly sit in the corridors between the
-          // sections, outside every section polygon, and still drew on top of
-          // the patches. Entries and exits are the exception — they stay
-          // visible over the patches.
-          bool hasSectionId = false;
-          if (sectionPatches.isNotEmpty && !_isEntryExitMarker(marker)) {
-            final mType = marker.properties?['type']?.toString().toLowerCase() ?? '';
-            hasSectionId = mType != 'section' && mType != 'sub section' && mType != 'boundary';
-          }
+          final hasSectionId = _hasSectionId(marker.properties);
           double? entryDirection;
           if(marker.id.contains("_entryDirection") && marker.properties?['entryDirection'] != null){
             entryDirection = (marker.properties?['entryDirection'] as num).toDouble();
@@ -2896,10 +2824,17 @@ class IwayMapProvider extends BaseMapProvider {
                   : (marker.properties?["bearing"] ?? 0.0),
               'iconAnchor': anchor,
               'iconH': _markerIconHeightPx[marker.id] ?? _kDefaultIconHeightPx,
+              if (LandmarkLook.labelColorOf(marker) != null)
+                'labelColor': LandmarkLook.labelColorOf(marker),
               'section': marker.properties?['type'] == "Section",
               'subSection': marker.properties?['type'] == "Sub Section",
               'sectionId': hasSectionId,
               'boundary':marker.properties?["type"]=="Boundary",
+              // Campus, not building: picks its patch and its tier.
+              'campus': _isCampusFeature(marker.id),
+              // The dot the marker falls back to when it loses its collision,
+              // registered by _ensureMarkerDotImages.
+              'dotIcon': MarkerDot.imageId(marker.dotColor),
               // A selected logo stays in the resting layer: the selected layer
               // draws at a flat, zoom-independent size, which would detach the
               // logo from the booth it is fitted to. The booth polygon still
@@ -2949,6 +2884,7 @@ class IwayMapProvider extends BaseMapProvider {
 
       if (sourceID == _clusterSourceId) {
         await _loadGroupIcons(controller, visible);
+        await _ensureMarkerDotImages(controller, visible);
       }
       final features = buildFeatures(visible);
 
@@ -3408,23 +3344,11 @@ class IwayMapProvider extends BaseMapProvider {
   /// window, or simply draw at full strength wherever they draw at all.
   ///
   /// The ramps themselves are computed per venue from its fit zoom
-  /// ([_refreshPatchAboveOpacity], [_refreshMarkerLayerMinZooms]); this only
+  /// ([_applyZoomTiers]); this only
   /// decides whether those interpolate expressions are emitted or collapsed to a
   /// flat value. Zoom RANGES are left alone — the venue label still stops
   /// drawing above its maxzoom, it just pops instead of fading.
   bool _fadeEnabled = true;
-
-  /// [ramp] while the zoom fade is on; a flat, fully-opaque value when it is
-  /// off.
-  ///
-  /// Takes a closure rather than a value so the ramp is not built when it is
-  /// about to be discarded, and applies `op` itself on the off branch so both
-  /// call-site shapes collapse to the same `op(1.0)`. Those shapes differ on
-  /// purpose: where `op` sits INSIDE a ramp an opacity override lowers the
-  /// ramp's peak, and where it wraps the whole expression an override replaces
-  /// the ramp outright.
-  Object? _fadeRamp(_OpacityResolver op, Object? Function() ramp) =>
-      _fadeEnabled ? ramp() : op(1.0);
 
   /// Turn the zoom fade ramp on markers and the venue boundary on or off.
   ///
@@ -3435,11 +3359,7 @@ class IwayMapProvider extends BaseMapProvider {
     if (controller is! IwayMapController) return;
     if (_fadeEnabled == enabled) return;
     _fadeEnabled = enabled;
-    // Rebuilds the boundary/section curves AND, at its tail, the marker ones —
-    // calling _refreshMarkerLayerMinZooms alone would leave the venue label and
-    // section polygons still fading. Cheap to re-run: it no-ops until the marker
-    // layers exist, and the venue's fit zoom is recomputed from cached polygons.
-    await _refreshPatchAboveOpacity(controller, screenSize: _screenSize);
+    await _applyZoomTiers(controller);
   }
 
   /// Draw the map in greyscale, or back in full colour.
@@ -3484,17 +3404,6 @@ class IwayMapProvider extends BaseMapProvider {
   RegExp _wholeWord(String wanted) => _wholeWordCache.putIfAbsent(
       wanted,
       () => RegExp('(?<![a-z0-9])${RegExp.escape(wanted)}(?![a-z0-9])'));
-
-  /// Whether [marker] is an entry or exit (main entry, entrance, exit,
-  /// emergency exit). These are drawn over section patches; every other
-  /// marker inside a section hides while its patch is shown.
-  static final RegExp _entryExitType =
-      RegExp(r'\b(entry|entrance|exit|emergency)\b');
-  bool _isEntryExitMarker(GeoJsonMarker marker) {
-    final raw = RenderingUtilities.rawLandmarkType(marker.properties);
-    if (raw == null) return false;
-    return _entryExitType.hasMatch(RenderingUtilities.normaliseLandmarkType(raw));
-  }
 
   bool _passesMarkerTypeFilter(GeoJsonMarker marker) {
     final filter = _markerTypeFilter;
@@ -3677,6 +3586,19 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
+  /// The highlight for the selected polygons [selectPolygonIds]: a lighter
+  /// shade of the selected landmark's marker style colour, or null (green)
+  /// when it has none or the selection is not the selected location's.
+  String? _selectedPolygonColor(Set<String>? selectPolygonIds) {
+    final polygon = selectedLocation?.polygon;
+    final marker = selectedLocation?.marker;
+    if (polygon is! GeoJsonPolygon || marker is! GeoJsonMarker) return null;
+    if (selectPolygonIds == null || !selectPolygonIds.contains(polygon.id)) {
+      return null;
+    }
+    return LandmarkLook.selectedColorOf(marker);
+  }
+
   Future<void> _updatePolygonSource(
       IwayMapController controller, {
         Set<String>? selectPolygonIds,
@@ -3685,10 +3607,11 @@ class IwayMapProvider extends BaseMapProvider {
       return;
     }
 
+    final selectedColor = _selectedPolygonColor(selectPolygonIds);
     final roomLabels = _roomLabels(_polygons);
     final sectionLabels = _flatPatchLabels ? _sectionLabels(_polygons) : const <String, String>{};
     // Section patches: a labelled room inside one is flagged `sectionId` so
-    // its flat name hides while the patch is drawn (_roomLabelOpacity).
+    // its flat name hides while the patch is drawn (_markerOpacity).
     final sectionPolygons = _polygons
         .where((p) =>
             p.properties?['type']?.toString().toLowerCase() == 'section' &&
@@ -3823,13 +3746,22 @@ class IwayMapProvider extends BaseMapProvider {
             'tintColor':
                 '#${RenderingUtilities.colorToMapplsHex(_shade(SectionTint.floor(floorTint, _sectionStyle.floorLightness ?? 0.7)))}',
           'isSelected': selectPolygonIds?.contains(polygon.id) ?? false,
+          // Highlight colour when selected (see _selectedPolygonColor).
+          if (selectedColor != null &&
+              (selectPolygonIds?.contains(polygon.id) ?? false))
+            'selectedColor': selectedColor,
           if (roomLabels[polygon.id] != null) 'label': roomLabels[polygon.id],
           if (sectionLabels[polygon.id] != null) 'patchLabel': sectionLabels[polygon.id],
           if (type != 'section' && type != 'sub section' && type != 'boundary')
             'sectionId': underSection(polygon),
+          // MapLibre hides a room under a section only when the data says so;
+          // one that just stands there shows through the section's colour.
+          'ownSection': _hasSectionId(polygon.properties),
           'boundary': polygon.properties?['type'] == "Boundary",
           'section': polygon.properties?['type'] == "Section",
           'subsection': polygon.properties?['type'] == "Sub Section",
+          // Campus, not building: picks its patch and its tier.
+          'campus': _isCampusFeature(polygon.id),
           // Always sent: 2D/3D is switched by IwayMapController.set3D, which
           // flattens the extrusions instead of rebuilding them without heights.
           if (baseHeight != null) 'base_height': baseHeight,
@@ -3839,6 +3771,17 @@ class IwayMapProvider extends BaseMapProvider {
         }
       };
     }).toList();
+
+    // Within one fill layer features draw in source order: the campus boundary
+    // goes first, so every building boundary is drawn above it.
+    bool isCampusBoundary(Map f) {
+      final props = f['properties'] as Map;
+      return props['boundary'] == true && props['campus'] == true;
+    }
+    final campusBoundaries = features.where(isCampusBoundary).toList();
+    features
+      ..removeWhere(isCampusBoundary)
+      ..insertAll(0, campusBoundaries);
 
     await controller.setGeoJsonSource(
       _polygonSourceId,
@@ -3850,7 +3793,7 @@ class IwayMapProvider extends BaseMapProvider {
 
     // The venue's fade thresholds are derived from these very polygons, so they
     // have to be recomputed whenever the polygon set changes.
-    await _refreshPatchFadeIfStale(controller);
+    await _refreshZoomTiersIfStale(controller);
     // Sections may have arrived after the furniture: which layer draws each
     // piece depends on them (no push when nothing changed).
     if (_isFurnitureLayerEnabled && _furnitureItems.isNotEmpty) await _updateFurnitureSource(controller);
@@ -3861,7 +3804,7 @@ class IwayMapProvider extends BaseMapProvider {
   /// Recomputes the patch/section fade zooms when the polygons they are derived
   /// from have changed enough to move them.
   ///
-  /// [_refreshPatchAboveOpacity] used to run from exactly one place —
+  /// [_pushZoomTiers] used to run from exactly one place —
   /// onStyleLoadedCallback — so the thresholds were computed ONCE, from
   /// whatever `_polygons` happened to hold at style-load time. When the venue
   /// data arrived after that (which is what happens as soon as anything on the
@@ -3892,18 +3835,18 @@ class IwayMapProvider extends BaseMapProvider {
     return view.physicalSize / view.devicePixelRatio;
   }
 
-  /// The boundary-patch fade zoom for the loaded venue, stable across floors;
+  /// The campus zoom ([_campusZoom]) for the loaded venue, stable across floors;
   /// null when it cannot be worked out yet (keep whatever is in use).
-  double? _computeFadeOutZoom() {
+  double? _computeCampusZoom() {
     final boundaries = _polygons
         .where((p) => p.properties?['type']?.toString().toLowerCase() == 'boundary')
         .toList();
     if (boundaries.isEmpty) {
       // A floor without a boundary keeps the venue's value instead of fitting
       // to its own rooms (a different, jumpy number).
-      if (_fadeOutZoom != null) return _fadeOutZoom;
+      if (_campusZoom != null) return _campusZoom;
       if (_polygons.isEmpty) return null;
-      return _calculateFitZoom(_polygons, screenSize: _fitScreenSize()) - 2.0;
+      return _calculateFitZoom(_polygons, screenSize: _fitScreenSize()) - 2.0 + _zoomShift;
     }
     final first = boundaries.first;
     final key = (first.properties?['name']?.toString() ??
@@ -3915,30 +3858,30 @@ class IwayMapProvider extends BaseMapProvider {
     // different outline must not move it (any move is a visible jump of the
     // venue name and patches at the same zoom).
     return _venueFitZoom.putIfAbsent(key,
-        () => _calculateFitZoom(boundaries, screenSize: _fitScreenSize()) - 2.0);
+        () => _calculateFitZoom(boundaries, screenSize: _fitScreenSize()) - 2.0 + _zoomShift);
   }
 
-  Future<void> _refreshPatchFadeIfStale(
+  Future<void> _refreshZoomTiersIfStale(
       IwayMapController controller) async {
     if (!_isPolygonLayersEnabled) return;
     // The marker layers have to exist first. This runs off a polygon push,
     // which lands between enablePolygonLayers() (sets _isPolygonLayersEnabled)
     // and enableMarkerLayers() (sets _isClusteringEnabled) — so on the polygon
-    // flag alone it fires into a style that has no marker layers yet, and
-    // _refreshPatchAboveOpacity below then *creates* _patchAboveMarkerLayerId
-    // out of order. enableMarkerLayers hits "Layer patch-above-markers-layer
-    // already exists", and because its whole body is one try/catch that throw
-    // skips every remaining layer, _isClusteringEnabled, and the _symbols
-    // re-push — i.e. the venue renders with no markers at all.
+    // flag alone it fires into a style that has no marker layers yet, and the
+    // label layers would be added ahead of the ones they are anchored on.
     // Nothing is lost by waiting: enableMarkerLayers calls back in when done.
     if (!_isClusteringEnabled) return;
     // Nothing to derive from yet; the next push will call back in.
-    final fitZoom = _computeFadeOutZoom();
-    if (fitZoom == null) return;
-    // Unchanged (or first run) → only pay for the layer rebuild when it moves.
-    if (_fadeOutZoom != null && (_fadeOutZoom! - fitZoom).abs() < 0.01) return;
-    print('patch fade stale: recomputing (was $_fadeOutZoom, now $fitZoom)');
-    await _refreshPatchAboveOpacity(controller, screenSize: _screenSize);
+    final next = _computeCampusZoom();
+    if (next == null) return;
+    final current = _campusZoom;
+    // Unchanged → only pay for the layer rebuild when something moved.
+    if (current != null &&
+        _computeHasCampus() == _hasCampus &&
+        (current - next).abs() < 0.01) {
+      return;
+    }
+    await _applyZoomTiers(controller);
   }
 
   @override
@@ -4130,8 +4073,11 @@ class IwayMapProvider extends BaseMapProvider {
     _pathOutlineLayerId,
     _pathSolidLayerId,
     _pathDotsLayerId,
+    _pathArrowLayerId,
     _pathDashedLayerId,
     _greyOverlayLayerId,
+    _pathBigArrowLayerId,
+    _turnCalloutLayerId,
     _turnBubbleLayerId,
     _normalTextMarkerLayerId,
     '$_normalIconMarkerLayerId-withSectionId',
@@ -4145,6 +4091,8 @@ class IwayMapProvider extends BaseMapProvider {
     _sectionMarkerLayerId,
     _subSectionMarkerLayerId,
     _patchAboveMarkerLayerId,
+    _patchAboveCampusMarkerLayerId,
+    _markerDotLayerId,
     _rotationMarkerLayerId,
     _normalCircleLayerId,
   };
@@ -4277,10 +4225,9 @@ class IwayMapProvider extends BaseMapProvider {
         // furniture, so the flat footprint stays hidden in both modes.
         visibility: _visibility(_furnitureFillLayerId,
             internalVisible: false),
-        // Hidden while the section patch is up — see _hiddenUnderSectionOpacity.
-        fillOpacity: _hiddenUnderSectionOpacity(op),
+        fillOpacity: _furnitureOpacity(op),
       )),
-      minzoom: _furnitureMinZoom,
+      minzoom: _furnitureMinZoom + _zoomShift,
       belowLayerId: await _furnitureBelowLayerId(controller),
     ));
 
@@ -4317,10 +4264,8 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   /// One of the two furniture extrusion layers: the parts inside a section
-  /// patch ([inSection], fading in as the section patch goes — see
-  /// _hiddenUnderSectionOpacity) or the rest (fading in as the boundary
-  /// patch goes — see _underPatchOpacity). `inSection` is set per part by
-  /// _updateFurnitureSource.
+  /// patch ([inSection]) or the rest, both hidden from the section tier down
+  /// like MapLibre's. `inSection` is set per part by _updateFurnitureSource.
   Future<void> _addFurnitureExtrusion(IwayMapController controller, {required bool inSection}) async {
     final id = inSection ? _furnitureLayerId : _furnitureOpenLayerId;
     await _retryIfStyleLoading(() async => controller.addFillExtrusionLayer(
@@ -4334,12 +4279,12 @@ class IwayMapProvider extends BaseMapProvider {
         // Every other extrusion layer in this file pins this explicitly;
         // leaving it unset let the renderer fall back to an implicit default
         // instead of a guaranteed-opaque layer.
-        fillExtrusionOpacity: inSection ? _hiddenUnderSectionOpacity(op) : _underPatchOpacity(op, 1.0),
+        fillExtrusionOpacity: _furnitureOpacity(op),
       )),
       filter: inSection
           ? ['to-boolean', ['get', 'inSection']]
           : ['!', ['to-boolean', ['get', 'inSection']]],
-      minzoom: _furnitureMinZoom,
+      minzoom: _furnitureMinZoom + _zoomShift,
       belowLayerId: await _furnitureBelowLayerId(controller),
     ));
   }
@@ -4758,16 +4703,19 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  /// The route is asked for in the SDK's `#448AFF`; this map draws it in the
-  /// stronger blue its dark edge and white dots are designed around.
+  /// The route is asked for in the SDK's `#448AFF`; this map draws it in
+  /// [IwayRouteStyle.color].
   String _routeColor(String hex) => hex.toUpperCase() == '#448AFF'
       ? _hexOr(_routeStyle.color, '#1688FF')
       : hex;
 
-  /// The width features carry: the solid route adds 2 pixels to it.
+  /// The width features carry: the solid route adds 2 pixels to it, the part
+  /// already walked 1, which has to cover the route.
   double _routeWidth(GeoJsonPolyline line, bool isPath) {
     final width = _routeStyle.width;
-    if (isPath && width != null) return max(width - 2, 0.0);
+    if (isPath && width != null) {
+      return line.properties?['isGreyOverlay'] == true ? width : max(width - 2, 0.0);
+    }
     return line.properties?['width']?.toDouble() ?? 4.0;
   }
 
@@ -4858,8 +4806,11 @@ class IwayMapProvider extends BaseMapProvider {
           floorChangeLabel is String && floorChangeLabel.isNotEmpty &&
           line.points.isNotEmpty) {
         final end = line.points.last;
-        final bubbleIconId = await _ensureSignBoardImage(
-            controller, floorChangeLabel, icon: _floorChangeIcon(floorChangeLabel));
+        final signs = _signStyle.floorChanges != false;
+        final bubbleIconId = signs
+            ? await _ensureSignBoardImage(
+                controller, floorChangeLabel, icon: _floorChangeIcon(floorChangeLabel))
+            : await _ensureTurnCalloutImage(controller, floorChangeLabel);
         floorChangeFeatures.add({
           'type': 'Feature',
           'geometry': {
@@ -4871,7 +4822,7 @@ class IwayMapProvider extends BaseMapProvider {
             'style': 'solid',
             'turnSharpness': 0.0,
             'turnBubbleIcon': bubbleIconId,
-            'showFloorChangeBubble': true,
+            signs ? 'showFloorChangeBubble' : 'showCallout': true,
           },
         });
       }
@@ -4908,8 +4859,31 @@ class IwayMapProvider extends BaseMapProvider {
           if (diff > 180) diff -= 360;
           if (diff < -180) diff += 360;
 
+          if (_signStyle.turns == false) {
+            // As on the MapLibre map: an arrow on every bend.
+            if (diff.abs() <= TurnArrows.minTurnAngle) continue;
+            final a = line.points[i - 1], b = line.points[i], c = line.points[i + 1];
+            cornerFeatures.add({
+              'type': 'Feature',
+              'geometry': {
+                'type': 'Point',
+                'coordinates': [b.longitude, b.latitude],
+              },
+              'properties': {
+                'path': true,
+                'style': 'solid',
+                'isGreyOverlay': false,
+                'bearing': b1, // turns the icon so its tail lies on the route
+                'icon': await _ensureTurnArrowImage(controller, diff),
+                'turnBubbleIcon': await _ensureTurnCalloutImage(controller, _turnLabel(diff)),
+                'routeId': line.id,
+                'routeIndex': i,
+                'turnSharpness': diff.abs(),
+                'minSegMeters': min(_haversineMeters(a, b), _haversineMeters(b, c)),
+              }
+            });
           // Only real turns get a sign; the path's slight bends don't.
-          if (diff.abs() > (_signStyle.minTurnAngle ?? 35)) {
+          } else if (diff.abs() > (_signStyle.minTurnAngle ?? 35)) {
             final String bubbleIconId = await _ensureSignBoardImage(
                 controller, headingTo ?? _turnLabel(diff),
                 arrowDegrees: _signArrowDegrees(diff));
@@ -4996,6 +4970,69 @@ class IwayMapProvider extends BaseMapProvider {
   }
 
   Future<void> _refreshCornerVisibility(IwayMapController controller) async {
+    final cameraPos = controller.cameraPosition;
+    final zoom = cameraPos?.zoom ?? 16.0;
+    final lat = cameraPos?.target.latitude ?? 0.0;
+    // The turn named by the callout; never decluttered away.
+    final upcoming = _upcomingTurnFeature();
+    final features = [
+      ..._arrowFeatures(zoom - _zoomShift, lat, upcoming),
+      ..._signFeatures(zoom, lat, upcoming),
+    ];
+    _visibleTurnKey = _turnKey(upcoming);
+    await controller.setGeoJsonSource(_pathCornerSourceId, {
+      "type": "FeatureCollection",
+      "features": features,
+    });
+  }
+
+  /// Turns most important first: the [upcoming] one, then the sharpest.
+  List<Map<String, dynamic>> _sortedTurns(
+          List<Map<String, dynamic>> turns, Map<String, dynamic>? upcoming) =>
+      [...turns]..sort((a, b) {
+          if (identical(a, upcoming)) return -1;
+          if (identical(b, upcoming)) return 1;
+          return (b['properties']['turnSharpness'] as double)
+              .compareTo(a['properties']['turnSharpness'] as double);
+        });
+
+  /// The MapLibre map's arrows on the turns, with a callout on the [upcoming]
+  /// one and on floor changes, at MapLibre zoom [zoom]. Each only while the
+  /// sign boards for it are off.
+  List<Map<String, dynamic>> _arrowFeatures(
+      double zoom, double lat, Map<String, dynamic>? upcoming) {
+    if (zoom < TurnArrows.minZoom) return const [];
+    final turns = _signStyle.turns == false
+        ? _sortedTurns(_allCornerFeatures, upcoming)
+        : const <Map<String, dynamic>>[];
+    final shown = TurnArrows.visible(
+      points: [
+        for (final f in turns)
+          MapLocation(
+              latitude: f['geometry']['coordinates'][1],
+              longitude: f['geometry']['coordinates'][0]),
+      ],
+      segmentMeters: [
+        for (final f in turns) (f['properties']['minSegMeters'] as num?)?.toDouble(),
+      ],
+      upcoming: turns.isNotEmpty && identical(turns.first, upcoming) ? 0 : null,
+      zoom: zoom,
+      latitude: lat,
+      distance: _haversineMeters,
+    );
+    for (final MapEntry(key: i, value: fits) in shown.entries) {
+      turns[i]['properties']['arrowFits'] = fits;
+      turns[i]['properties']['showCallout'] = identical(turns[i], upcoming);
+    }
+    return [
+      for (final i in shown.keys) turns[i],
+      if (_signStyle.floorChanges == false) ..._floorChangeFeatures,
+    ];
+  }
+
+  /// The sign boards along the route at this map's zoom [zoom].
+  List<Map<String, dynamic>> _signFeatures(
+      double zoom, double lat, Map<String, dynamic>? upcoming) {
     final start = _navigationPosition == null && _signStyle.start != false
         ? _startSignFeature
         : null;
@@ -5005,28 +5042,12 @@ class IwayMapProvider extends BaseMapProvider {
         ? _floorChangeFeatures
         : const <Map<String, dynamic>>[];
     _startSignShown = start != null;
-    if (corners.isEmpty && floorChanges.isEmpty && start == null) {
-      await controller.setGeoJsonSource(_pathCornerSourceId, {
-        "type": "FeatureCollection",
-        "features": [],
-      });
-      return;
-    }
-
-    final cameraPos = controller.cameraPosition;
-    final zoom = cameraPos?.zoom ?? 16.0;
-    final lat = cameraPos?.target.latitude ?? 0.0;
+    if (corners.isEmpty && floorChanges.isEmpty && start == null) return const [];
 
     // Below this zoom only the start keeps its sign: the turns' would
     // cover the route once the view is zoomed out this far.
     final double hardCutoffZoom = _signStyle.minZoom ?? 18;
-    if (zoom < hardCutoffZoom) {
-      await controller.setGeoJsonSource(_pathCornerSourceId, {
-        "type": "FeatureCollection",
-        "features": [if (start != null) start],
-      });
-      return;
-    }
+    if (zoom < hardCutoffZoom) return [if (start != null) start];
 
     final metersPerPixel = 156543.03392 * cos(lat * pi / 180) / pow(2, zoom);
 
@@ -5035,16 +5056,7 @@ class IwayMapProvider extends BaseMapProvider {
     const double pixelThreshold = 140.0;
     final double meterThreshold = pixelThreshold * metersPerPixel;
 
-    // Reserve the actual next turn before decluttering nearby corners.
-    // Otherwise a sharper later bend can replace the turn named by the callout.
-    final upcoming = _upcomingTurnFeature();
-    final sorted = [...corners]
-      ..sort((a, b) {
-        if (identical(a, upcoming)) return -1;
-        if (identical(b, upcoming)) return 1;
-        return (b['properties']['turnSharpness'] as double)
-            .compareTo(a['properties']['turnSharpness'] as double);
-      });
+    final sorted = _sortedTurns(corners, upcoming);
 
     // Turns already walked past lose their signs.
     bool isAhead(Map<String, dynamic> feature) {
@@ -5089,11 +5101,7 @@ class IwayMapProvider extends BaseMapProvider {
     for (final feature in kept) {
       feature['properties']['showTurnBubble'] = true;
     }
-    _visibleTurnKey = _turnKey(upcoming);
-    await controller.setGeoJsonSource(_pathCornerSourceId, {
-      "type": "FeatureCollection",
-      "features": [if (start != null) start, ...kept, ...floorChanges],
-    });
+    return [if (start != null) start, ...kept, ...floorChanges];
   }
 
   String? _turnKey(Map<String, dynamic>? feature) => feature == null
@@ -5187,6 +5195,101 @@ class IwayMapProvider extends BaseMapProvider {
   final Set<String> _registeredDotImageIds = {};
 
   final Map<String, String> _registeredSignBoardIds = {};
+
+  /// Registers the dot image of every colour [markers] need. Must run before
+  /// they are pushed: a symbol whose image is missing is not drawn at all. A
+  /// style reload wipes them, and [_registeredDotImageIds] with them.
+  Future<void> _ensureMarkerDotImages(
+      IwayMapController controller, Iterable<GeoJsonMarker> markers) async {
+    final colors = {for (final m in markers) m.dotColor ?? MarkerDot.neutralColor};
+    for (final color in colors) {
+      final id = MarkerDot.imageId(color);
+      if (_registeredDotImageIds.contains(id)) continue;
+      try {
+        await _addImageSafe(
+            controller,
+            _dbgReg(id),
+            await MarkerDot.bake(color, _mapLibreImageRatio),
+            false,
+            _mapLibreImageRatio);
+        _registeredDotImageIds.add(id);
+      } catch (e) {
+        print("_ensureMarkerDotImages $color $e");
+      }
+    }
+  }
+
+  static double get _devicePixelRatio {
+    final views = ui.PlatformDispatcher.instance.views;
+    return views.isEmpty ? 1.0 : views.first.devicePixelRatio;
+  }
+
+  /// What this map's zoom is more than MapLibre's for the same view.
+  static double get _zoomShift => TurnArrows.zoomShift(_devicePixelRatio);
+
+  // Hosts speak MapLibre's zoom on every map: what they ask for is converted on
+  // the way in, and the camera reported back on the way out. Both or neither,
+  // or a host that sends back the zoom it was told would drift.
+  static double _toMapZoom(double hostZoom) => hostZoom + _zoomShift;
+  static double _toHostZoom(double mapZoom) => mapZoom - _zoomShift;
+
+  /// Image pixels per logical pixel the MapLibre provider's images are drawn
+  /// at: the screen's, or 1 on web.
+  static double get _mapLibreImageRatio => kIsWeb ? 1.0 : _devicePixelRatio;
+
+  /// Whether [marker] is drawn as a pin (route start, destination, user puck …)
+  /// rather than as a venue marker or a sign board.
+  bool _isPin(GeoJsonMarker marker) =>
+      ((marker.priority ?? false) || marker.properties?['faceUser'] == true) &&
+      !_isDestinationSign(marker);
+
+  /// Image pixels per logical pixel of [marker]'s icon. Pins are drawn at
+  /// MapLibre's size; the other icons' layers are tuned for a ratio of 1.
+  double _pinImageRatio(GeoJsonMarker marker) =>
+      _isPin(marker) ? _mapLibreImageRatio : 1;
+
+  /// The turn arrows and callouts already registered with the current style.
+  final Set<String> _registeredTurnImageIds = {};
+
+  /// Registers (once) the MapLibre map's arrow for a turn of [diff] degrees,
+  /// in steps of 5, and returns its image id.
+  Future<String> _ensureTurnArrowImage(IwayMapController controller, double diff) async {
+    final angle = (diff / 5).round() * 5;
+    final id = 'turn_arrow_$angle';
+    if (_registeredTurnImageIds.contains(id)) return id;
+    final bytes = await creator.createBentArrow(
+        angle: angle.toDouble(), size: kIsWeb ? 128.0 : 256.0);
+    await _addImageSafe(controller, id, bytes, false, _mapLibreImageRatio);
+    _registeredTurnImageIds.add(id);
+    return id;
+  }
+
+  /// Registers (once) the MapLibre map's callout saying [label] and returns
+  /// its image id.
+  Future<String> _ensureTurnCalloutImage(IwayMapController controller, String label) async {
+    final id = 'turn_callout_$label';
+    if (_registeredTurnImageIds.contains(id)) return id;
+    await _addImageSafe(controller, id, await creator.createTurnBubble(label),
+        false, _mapLibreImageRatio);
+    _registeredTurnImageIds.add(id);
+    return id;
+  }
+
+  static String _pathArrowImageId(int zoom) => '__path_arrow_${zoom}__';
+
+  /// Registers the small route arrows, one strip per spacing. This map places
+  /// no symbols along a line, so they are drawn as the line's pattern.
+  Future<void> _loadPathArrowImages(IwayMapController controller) async {
+    try {
+      for (final MapEntry(key: zoom, value: (spacing, size)) in TurnArrows.smallArrows.entries) {
+        final bytes = await creator.createDirectionArrowStrip(
+            width: spacing * _mapLibreImageRatio / size);
+        await _addImageSafe(controller, _pathArrowImageId(zoom), bytes);
+      }
+    } catch (e) {
+      print("_loadPathArrowImages $e");
+    }
+  }
 
   /// Registers the route sign for these contents (once) and returns its image id.
   Future<String> _ensureSignBoardImage(
@@ -5390,6 +5493,7 @@ class IwayMapProvider extends BaseMapProvider {
         '|${marker.properties?['pathStop'] ?? false}'
         '|${marker.assetPath}|${size.width}x${size.height}'
         '|$fontSize|$isGallery|${anchor.dx},${anchor.dy}|$text'
+        '${_isPin(marker) ? '|pin' : ''}'
         '${_isDestinationSign(marker) ? '|sign ${marker.title} ${_signStyle.destinationColor}' : ''}';
     _markerContentKeys[marker.id] = key;
     return key;
@@ -5822,16 +5926,17 @@ class IwayMapProvider extends BaseMapProvider {
             : _smallIconBytes[baked.smallIconId]);
     final String mainId = _markerContentKey(marker);
     final bool mainAlreadyUp = _registeredMainIconIds.contains(mainId);
+    final double pixelRatio = baked.pixelRatio * _pinImageRatio(marker);
     await Future.wait([
       if (!mainAlreadyUp)
         _addImageSafe(
-            controller, _dbgReg(mainId), baked.main, false, baked.pixelRatio),
+            controller, _dbgReg(mainId), baked.main, false, pixelRatio),
       if (smallBytes != null)
         _addImageSafe(controller, _dbgReg(baked.smallIconId), smallBytes, false,
-            baked.pixelRatio),
+            pixelRatio),
       if (baked.selected != null && !mainAlreadyUp)
         _addImageSafe(controller, _dbgReg("$mainId-selected"), baked.selected!,
-            false, baked.pixelRatio),
+            false, pixelRatio),
     ]);
     if (!mainAlreadyUp) _registeredMainIconIds.add(mainId);
     if (smallBytes != null) _registeredSmallIconIds.add(baked.smallIconId);
@@ -5853,8 +5958,11 @@ class IwayMapProvider extends BaseMapProvider {
       try {
         // Use the style-ready-safe wrapper (a raw addImage silently fails when
         // the style is not ready yet, which left the marker invisible).
-        await _addImageSafe(controller, marker.id, marker.imageBytes!);
-        await _addImageSafe(controller, '${marker.id}-small', marker.imageBytes!);
+        final ratio = _pinImageRatio(marker);
+        await _addImageSafe(
+            controller, marker.id, marker.imageBytes!, false, ratio);
+        await _addImageSafe(
+            controller, '${marker.id}-small', marker.imageBytes!, false, ratio);
         final h = await _imagePixelHeight(marker.imageBytes!);
         if (h != null) _markerIconHeightPx[marker.id] = h;
         return true;
@@ -5969,9 +6077,7 @@ class IwayMapProvider extends BaseMapProvider {
         if (_isSourceMarker(marker)) {
           // Drawn at the pixels it covers on screen. The shared bake below made
           // it about 30 px wide, which the priority layer then stretched.
-          final double pixelRatio = _kPriorityIconSize *
-              _kIconScale *
-              ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
+          const double pixelRatio = _kPriorityIconSize;
           await _registerBakedIcon(
             controller,
             marker,
@@ -6007,7 +6113,8 @@ class IwayMapProvider extends BaseMapProvider {
             museum: RenderingTheme.current.isMuseum,
             stopName: marker.properties?['stopName'] ?? "",
           );
-          await _addImageSafe(controller, _dbgReg(marker.id), iconBytes);
+          await _addImageSafe(controller, _dbgReg(marker.id), iconBytes, false,
+              _pinImageRatio(marker));
           _registeredMarkerIconIds.add(marker.id);
           return true;
         }else{
@@ -6025,6 +6132,10 @@ class IwayMapProvider extends BaseMapProvider {
               : (marker.imageSize ?? const Size(85, 85));
           final Color pillColor =
               isGallery ? Colors.white.withOpacity(0.82) : Colors.white;
+          // Whether a label is ever drawn under the icon. Some types turn the
+          // label on but pass no title.
+          final bool hasLabel =
+              marker.textVisibility && (marker.title ?? "").isNotEmpty;
           // Fetch the source photo once and share it between the with-text
           // and without-text bakes below (each used to independently fetch
           // the same URL/asset, doubling network+disk work per marker).
@@ -6041,6 +6152,7 @@ class IwayMapProvider extends BaseMapProvider {
           final String smallIconId = marker.textVisibility
               ? 'small|${marker.assetPath}|${markerImageSize.width}x${markerImageSize.height}'
                   '|$pillFontSize|$isGallery|${customAnchor.dx},${customAnchor.dy}'
+                  '|$hasLabel${_isPin(marker) ? '|pin' : ''}'
               // Label hidden → the "with text" bake has text "" too, so the two
               // are byte-identical and the small variant just aliases the main.
               : marker.id;
@@ -6057,6 +6169,9 @@ class IwayMapProvider extends BaseMapProvider {
               imageSource: marker.assetPath,
               imageBytes: sourceBytes,
               layout: MarkerLayout.vertical,
+              // No label (user puck …): centre on the image itself rather than
+              // on an empty label slot beneath it.
+              reserveLabelSpace: hasLabel,
               textFormat: TextFormat.smartWrap,
               textColor: const Color(0xff000000),
               customAnchor: customAnchor,
@@ -6083,6 +6198,9 @@ class IwayMapProvider extends BaseMapProvider {
                 pillShadow: isGallery,
                 pillColor: pillColor,
                 pillCornerRadius: isGallery ? 10.0 : null,
+                // Same slot as the main bake, so the icon doesn't jump when
+                // the zoom swaps between the two.
+                reserveLabelSpace: hasLabel,
               ),
           ]);
           final markerIconWithAnchorWithText = iconResults[0];
@@ -6125,7 +6243,8 @@ class IwayMapProvider extends BaseMapProvider {
           }
         }
         if (iconBytes != null && iconBytes.isNotEmpty) {
-          await _addImageSafe(controller, _dbgReg(marker.id), iconBytes);
+          await _addImageSafe(controller, _dbgReg(marker.id), iconBytes, false,
+              _pinImageRatio(marker));
           _registeredMarkerIconIds.add(marker.id);
           final h = await _imagePixelHeight(iconBytes);
           if (h != null) _markerIconHeightPx[marker.id] = h;
@@ -6205,37 +6324,34 @@ class IwayMapProvider extends BaseMapProvider {
   /// lighter on the plan. Label spacing below the icon follows it.
   static const double _kMarkerIconSize = 0.4;
 
-  /// `iconSize` of the priority pins (route start, destination).
-  static const double _kPriorityIconSize = 1.5;
+  /// How much larger than the reference sizes the pins draw, as on MapLibre.
+  static const double _kPinScale = kIsWeb ? 1.0 : 1.25;
+
+  /// `iconSize` of the priority pins (route start, destination, user puck),
+  /// whose images are registered at [_pinImageRatio].
+  static const double _kPriorityIconSize = 1.5 * (kIsWeb ? 0.5 : _kPinScale);
 
   /// Base size of a selected icon marker before the selection bump
   /// ([_kSelectedMarkerRestScale]); kept the same step above the resting
   /// size it always was (0.9 vs 0.8).
   static const double _kSelectedMarkerIconSize = _kMarkerIconSize + 0.1;
 
-  /// Default zoom fade used when the layers are first created; replaced at
-  /// runtime by [_refreshMarkerLayerMinZooms] once the real fade zoom is known.
-  static const List<dynamic> _kDefaultMarkerOpacity = [
-    "interpolate", ["linear"], ["zoom"],
-    12.0, 0.0,
-    14.0, 1.0,
-  ];
-
   /// Full property set for the text-only marker layer.
   ///
   /// Shared by [enableMarkerLayers] and the **web** branch of
-  /// [_refreshMarkerLayerMinZooms]. `setLayerProperties` REPLACES rather than
+  /// [_pushZoomTiers]. `setLayerProperties` REPLACES rather than
   /// merges — it serialises with `toJson(skipNulls: false)`, so every unset
   /// field is sent as an explicit null and resets that property to its default.
   /// A partial set therefore drops `text-field`, `text-size` and the rest, and
   /// also overwrites `symbol-sort-key` with a base-less expression — and that
   /// per-layer base is what decides which layer wins a collision. See the
-  /// comment in [_refreshMarkerLayerMinZooms].
+  /// comment in [_pushZoomTiers].
   SymbolLayerProperties _normalTextLayerProps(dynamic textOpacity,
           {String visibility = "visible", dynamic sortKey}) =>
       SymbolLayerProperties(
         visibility: visibility,
         symbolSortKey: sortKey ?? ["+", 0, _kSortKeyExpression],
+        textFont: LandmarkLook.regularFont,
         textField: ["get", "title"],
         textSize: 14,
         textColor: "#000000",
@@ -6263,8 +6379,9 @@ class IwayMapProvider extends BaseMapProvider {
         iconSize: _kMarkerIconSize * _kIconScale,
         iconAnchor: ["get", "iconAnchor"],
         textField: ["get", "title"],
+        textFont: LandmarkLook.labelFont,
         textSize: 14,
-        textColor: "#000000",
+        textColor: LandmarkLook.labelColor,
         textHaloColor: "#f8f9fa",
         textHaloWidth: 1.5,
         textAnchor: "top",
@@ -6288,20 +6405,12 @@ class IwayMapProvider extends BaseMapProvider {
         ],
         textAllowOverlap: false,
         iconAllowOverlap: false,
-        // Icon and label are placed as one: both drawn, or neither.
-        //
-        //   icon-optional: false  -> an icon that cannot be drawn (collision,
-        //                            image not loaded) hides its label too, so
-        //                            there is never a bare floating word.
-        //   text-optional: false  -> a label that cannot fit hides its icon
-        //                            too, so there is never a nameless icon.
-        //
-        // text-optional used to be true, which kept the icon when its label
-        // collided: on pan/rotate/zoom the icon showed first and the label
-        // popped in later. With both false the marker appears and disappears
-        // as a whole.
+        // Icon-led placement, as on MapLibre: a label that does not fit is
+        // dropped while its icon stays; an icon that does not fit takes its
+        // label with it and leaves a dot (Layer 2c).
         iconOptional: false,
-        textOptional: false,
+        textOptional: true,
+        iconPadding: MarkerDot.paddingFor(80 * _kMarkerIconSize * _kIconScale),
         iconOpacity: opacity,
         textOpacity: opacity,
       );
@@ -6318,43 +6427,34 @@ class IwayMapProvider extends BaseMapProvider {
           {String visibility = "visible"}) =>
       FillLayerProperties(
         visibility: visibility,
-        fillColor: ["get", "fillColor"],
+        fillColor: _venueColor(const ["get", "fillColor"]),
         fillOpacity: fillOpacity,
         // Outline in the patch's own colour: the data's dark strokeColor drew
         // black borders round and between the (now solid) section patches.
-        fillOutlineColor: ["get", "fillColor"],
+        fillOutlineColor: _venueColor(const ["get", "fillColor"]),
       );
 
   /// Full property set for the section tint. It comes in while the solid patch
   /// above it is still opaque, so zoomed out nothing changes and the patch
   /// fades straight into its own light shade.
   FillLayerProperties _sectionTintProps(_OpacityResolver op) {
-    final window = _sectionHideWindow();
+    final t = _zoomTiers;
     return FillLayerProperties(
       visibility: _visibility(_sectionTintLayerId),
-      fillColor: ["get", "tintColor"],
-      fillOpacity: window == null
-          ? op(1.0)
-          : [
-              "interpolate", ["linear"], ["zoom"],
-              window.$1 - 0.5, 0.0,
-              window.$1, op(1.0),
-            ],
-      fillOutlineColor: ["get", "tintColor"],
+      fillColor: _venueColor(const ["get", "tintColor"]),
+      fillOpacity: t.revealedFrom(t.section - ZoomTiers.fadeSpan, op(1.0)),
+      fillOutlineColor: _venueColor(const ["get", "tintColor"]),
     );
   }
 
   /// Full property set for the boundary / venue-name marker layer.
   ///
-  /// Shared by [enableMarkerLayers] and by [_refreshPatchAboveOpacity], which
+  /// Shared by [enableMarkerLayers] and by [_pushZoomTiers], which
   /// removes and re-adds this layer rather than setting properties on it —
   /// `maxzoom` is an addLayer argument and cannot be changed any other way.
   ///
-  /// [allowOverlap] differs between those two callers and is passed explicitly
-  /// rather than defaulted: the creation call has always used `false` and the
-  /// refresh `true`. Since the refresh runs on every venue render, `true` is
-  /// what is actually on screen for all but the first moments. Preserved as-is
-  /// rather than unified, so extracting this builder changes no behaviour.
+  /// [allowOverlap] is true for the campus label (always drawn) and false for
+  /// the building labels (they lose to it).
   SymbolLayerProperties _patchAboveMarkerProps({
     required dynamic opacity,
     required bool allowOverlap,
@@ -6370,6 +6470,7 @@ class IwayMapProvider extends BaseMapProvider {
           "bottom",
           "center"
         ],
+        textFont: LandmarkLook.regularFont,
         textField: ["get", "title"],
         textSize: 14,
         textColor: "#000000",
@@ -6389,7 +6490,7 @@ class IwayMapProvider extends BaseMapProvider {
       );
 
   /// Full property set for the section label layer. Shared by
-  /// [enableMarkerLayers] and [_refreshPatchAboveOpacity] for the same
+  /// [enableMarkerLayers] and [_pushZoomTiers] for the same
   /// remove-and-re-add reason as [_patchAboveMarkerProps].
   SymbolLayerProperties _sectionMarkerProps({
     required dynamic opacity,
@@ -6405,6 +6506,7 @@ class IwayMapProvider extends BaseMapProvider {
         // the patch by [_sectionNameLayerId] instead. A section with an icon
         // keeps its upright label under the icon (no flat name, see
         // _sectionLabels), same as rooms.
+        textFont: LandmarkLook.regularFont,
         textField: _flatPatchLabels
             ? ["case", ["has", "icon"], ["get", "title"], ""]
             : ["get", "title"],
@@ -6430,7 +6532,7 @@ class IwayMapProvider extends BaseMapProvider {
   /// [UnifiedMarkerCreator] rather than referenced as a plain icon.
   ///
   /// Used at creation on every platform, and by the **web** branch of
-  /// [_refreshMarkerLayerMinZooms]. `icon-image` here is not what was broken —
+  /// [_pushZoomTiers]. `icon-image` here is not what was broken —
   /// setLayerProperties merges, so it was never dropped. The load-bearing line
   /// is `symbolSortKey`'s 1500 base (ahead of the plain icon layers, so a
   /// zoo's animal photos do not routinely lose to incidental amenity icons),
@@ -6593,7 +6695,7 @@ class IwayMapProvider extends BaseMapProvider {
   ///
   /// [textOpacity] is null at creation time (the layer ships without an
   /// explicit text-opacity) and carries the venue-fit fade once
-  /// [_refreshMarkerLayerMinZooms] knows it.
+  /// [_pushZoomTiers] knows it.
   SymbolLayerProperties _fixedMarkerLayerProps({
     required dynamic iconOpacity,
     dynamic textOpacity,
@@ -6605,6 +6707,7 @@ class IwayMapProvider extends BaseMapProvider {
         symbolSortKey: sortKey ?? ["+", 1000, _kSortKeyExpression],
         textRotate: ["get", "bearing"],
         textRotationAlignment: "map",
+        textFont: LandmarkLook.regularFont,
         textField: ["get", "title"],
         textSize: 12,
         textColor: "#000000",
@@ -6680,11 +6783,11 @@ class IwayMapProvider extends BaseMapProvider {
               _normalTextMarkerLayerId,
               (op) => _normalTextLayerProps(
                   // Text markers with a sectionId hide under their section.
-                  _withSectionIdHidden(op, _kDefaultMarkerOpacity),
+                  _mixedMarkerOpacity(op),
                   // Hidden while room names are drawn flat (_roomNameLayerId).
                   visibility: _visibility(_normalTextMarkerLayerId,
                       internalVisible: !_flatRoomLabels))),
-          filter: [
+          filter: _markerFilter(_normalTextMarkerLayerId, [
             "all",
             ["!", ["to-boolean", ["get", "overlapOverride"]]],
             ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6696,10 +6799,10 @@ class IwayMapProvider extends BaseMapProvider {
             // The selected marker's label is drawn (enlarged) by Layer 10 —
             // don't also draw it here at rest size underneath.
             ["!", ["to-boolean", ["get", "isSelected"]]],
-          ],
+          ]),
           enableInteraction: true,
           belowLayerId: null,
-          minzoom: 18.0
+          minzoom: 18.0 + _zoomShift
       );
 
       // Layer 2: Normal icon markers (has icon, no bearing) — with sectionId
@@ -6711,10 +6814,10 @@ class IwayMapProvider extends BaseMapProvider {
             (op) => _normalIconLayerProps(
                 sortBase: 3000,
                 // Hidden while its section patch is drawn.
-                opacity: _hiddenUnderSectionOpacity(op),
+                opacity: _markerOpacity(op),
                 visibility:
                     _visibility("$_normalIconMarkerLayerId-withSectionId"))),
-        filter: [
+        filter: _markerFilter("$_normalIconMarkerLayerId-withSectionId", [
           "all",
           ["!", ["to-boolean", ["get", "overlapOverride"]]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6733,7 +6836,7 @@ class IwayMapProvider extends BaseMapProvider {
           ["to-boolean", ["get", "sectionId"]],
           ["!", ["to-boolean", ["get", "customRendering"]]],
           ["to-boolean", ["get", "icon"]],
-        ],
+        ]),
         enableInteraction: true,
         belowLayerId: await _webSafeBelowLayerId(controller, _normalTextMarkerLayerId),
         // No minzoom. This layer used to be gated at z18, so an icon+label
@@ -6753,7 +6856,7 @@ class IwayMapProvider extends BaseMapProvider {
             "$_normalIconMarkerLayerId-withoutSectionId",
             (op) => _normalIconLayerProps(
                 sortBase: 2000,
-                opacity: op(_kDefaultMarkerOpacity),
+                opacity: _mixedMarkerOpacity(op),
                 visibility: _visibility(
                     "$_normalIconMarkerLayerId-withoutSectionId"))),
         filter: [
@@ -6774,6 +6877,48 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalTextMarkerLayerId),
       );
 
+      // Layer 2c: the markers of layers 2 and 2b again, as dots. Symbol layers
+      // are placed from the top of the stack down, so this one, under both, is
+      // placed after them. That gives each plain marker a fallback, in order:
+      // icon and label; the icon alone; a dot, here, when the icon collides;
+      // nothing, when the dot collides too. A marker that was placed always
+      // hides its own dot, which lies inside its collision box.
+      await controller.addSymbolLayer(
+        _clusterSourceId,
+        _markerDotLayerId,
+        _layerProps(
+            _markerDotLayerId,
+            (op) => SymbolLayerProperties(
+                  visibility: _visibility(_markerDotLayerId),
+                  // Same ordering as the markers: a higher-priority dot wins.
+                  symbolSortKey: ["+", 2000, _kSortKeyExpression],
+                  iconImage: ["get", "dotIcon"],
+                  iconSize: 1.0,
+                  iconAnchor: "center",
+                  iconAllowOverlap: false,
+                  // The image's margin already makes its box collisionScale
+                  // times the dot; this scales the default 2px padding too.
+                  iconPadding: 2.0 * MarkerDot.collisionScale,
+                  iconOpacity: _mixedMarkerOpacity(op),
+                )),
+        filter: _markerFilter(_markerDotLayerId, [
+          "all",
+          ["!", ["to-boolean", ["get", "overlapOverride"]]],
+          ["!", ["to-boolean", ["get", "isPriority"]]],
+          ["!", ["to-boolean", ["get", "section"]]],
+          ["!", ["to-boolean", ["get", "subSection"]]],
+          ["!", ["to-boolean", ["get", "boundary"]]],
+          ["!", ["to-boolean", ["get", "bearing"]]],
+          // The selected marker is drawn in full by the selected layer.
+          ["!", ["to-boolean", ["get", "isSelected"]]],
+          ["!", ["to-boolean", ["get", "customRendering"]]],
+          ["to-boolean", ["get", "icon"]],
+        ]),
+        enableInteraction: true,
+        belowLayerId: await _webSafeBelowLayerId(
+            controller, "$_normalIconMarkerLayerId-withSectionId"),
+      );
+
       // Layer 3: Custom rendering markers
       await controller.addSymbolLayer(
         _clusterSourceId,
@@ -6782,9 +6927,9 @@ class IwayMapProvider extends BaseMapProvider {
             _customRenderingMarkerLayerId,
             (op) => _customRenderingLayerProps(
                 // Custom markers inside a section hide under its patch.
-                _withSectionIdHidden(op, _kDefaultMarkerOpacity),
+                _mixedMarkerOpacity(op),
                 visibility: _visibility(_customRenderingMarkerLayerId))),
-        filter: [
+        filter: _markerFilter(_customRenderingMarkerLayerId, [
           "all",
           ["!", ["to-boolean", ["get", "overlapOverride"]]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6798,7 +6943,7 @@ class IwayMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "isSelected"]]],
           ["to-boolean", ["get", "customRendering"]],
           ["to-boolean", ["get", "icon"]],
-        ],
+        ]),
         enableInteraction: true,
       );
 
@@ -6809,13 +6954,14 @@ class IwayMapProvider extends BaseMapProvider {
         _layerProps(
             _fixedMarkerLayerId,
             (op) => _fixedMarkerLayerProps(
-                  iconOpacity: op(_kDefaultMarkerOpacity),
+                  iconOpacity: _mixedMarkerOpacity(op),
+                  textOpacity: _mixedMarkerOpacity(op),
                   // Entry pins are hidden by the renderer in 3D; a policy can
                   // hide them further but cannot force them back on.
                   visibility: _visibility(_fixedMarkerLayerId,
                       internalVisible: !_config.immersive),
                 )),
-        filter: [
+        filter: _markerFilter(_fixedMarkerLayerId, [
           "all",
           ["!", ["to-boolean", ["get", "overlapOverride"]]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
@@ -6823,49 +6969,13 @@ class IwayMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "subSection"]]],
           ["!", ["to-boolean", ["get", "boundary"]]],
           ["to-boolean", ["get", "bearing"]],
-        ],
+        ]),
         enableInteraction: true,
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
-      // Layer 5: Boundary / patch-above markers
-      await controller.addSymbolLayer(
-        _clusterSourceId,
-        _patchAboveMarkerLayerId,
-        _layerProps(
-            _patchAboveMarkerLayerId,
-            (op) => _patchAboveMarkerProps(
-                  opacity: op(const [
-                    "interpolate", ["linear"], ["zoom"],
-                    12, 1.0,
-                    14, 0.0,
-                  ]),
-                  allowOverlap: false,
-                  visibility: _visibility(_patchAboveMarkerLayerId),
-                )),
-        filter: ["to-boolean", ["get", "boundary"]],
-        enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-      );
-
-      // Layer 6: Section markers
-      await controller.addSymbolLayer(
-        _clusterSourceId,
-        _sectionMarkerLayerId,
-        _layerProps(
-            _sectionMarkerLayerId,
-            (op) => _sectionMarkerProps(
-                  opacity: op(const [
-                    "interpolate", ["linear"], ["zoom"],
-                    17, 1.0,
-                    18, 0.0,
-                  ]),
-                  visibility: _visibility(_sectionMarkerLayerId),
-                )),
-        filter: ["to-boolean", ["get", "section"]],
-        enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-      );
+      // Layers 5 and 6, the building, campus and section names, are added by
+      // _addZoneLabelLayers at the end.
 
       // Layer 7: SubSection markers
       await controller.addSymbolLayer(
@@ -6876,6 +6986,7 @@ class IwayMapProvider extends BaseMapProvider {
             symbolSortKey: ["+", 6000, _kSortKeyExpression],
             iconImage: ["get", "icon"],
             iconSize: 1.5 * _kIconScale, // subSection markers
+            textFont: LandmarkLook.regularFont,
             textField: ["get", "title"],
             textSize: 12,
             textColor: "#000000",
@@ -6884,26 +6995,14 @@ class IwayMapProvider extends BaseMapProvider {
             textAnchor: "center",
             iconAllowOverlap: false,
             textAllowOverlap: false,
-            iconOpacity: op(const [
-              "interpolate",
-              ["linear"],
-              ["zoom"],
-              12.0, 0.0,
-              14.0, 1.0
-            ]),
-            textOpacity: op(const [
-              "interpolate",
-              ["linear"],
-              ["zoom"],
-              12.0, 0.0,
-              14.0, 1.0
-            ]),
+            iconOpacity: _zoomTiers.revealedFrom(_zoomTiers.building, op(1.0)),
+            textOpacity: _zoomTiers.revealedFrom(_zoomTiers.building, op(1.0)),
           )),
           filter: ["to-boolean", ["get", "subSection"]],
           enableInteraction: true,
           belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-          maxzoom: 18.0,
-          minzoom: 17.0
+          maxzoom: 18.0 + _zoomShift,
+          minzoom: 17.0 + _zoomShift
       );
 
       // Layer 8: Rotation markers (separate source)
@@ -6939,7 +7038,7 @@ class IwayMapProvider extends BaseMapProvider {
               // The one call site 6f387c5 left as a bare number. Written with
               // the multiplier like every other layer so it tracks _kIconScale
               // instead of silently staying at double the reference size.
-              : 1.5 * _kIconScale,
+              : _kPriorityIconSize,
           iconRotate: ["get", "bearing"],
           iconRotationAlignment: "map",
           iconAllowOverlap: true,
@@ -6958,7 +7057,7 @@ class IwayMapProvider extends BaseMapProvider {
         // are drawn by Layer 8b below instead.
         filter: ["!", ["to-boolean", ["get", "faceUser"]]],
         enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _sectionMarkerLayerId),
+        belowLayerId: null,
       );
 
       // Layer 8b: Rotation markers that always FACE THE USER (viewport-aligned).
@@ -6982,7 +7081,7 @@ class IwayMapProvider extends BaseMapProvider {
                   18.3, 0.75,
                   22.0, 0.75,
                 ]
-              : 1.5 * _kIconScale,
+              : _kPriorityIconSize,
           // No data-driven rotation, and viewport alignment => always faces the
           // viewer regardless of map rotation.
           iconRotate: 0.0,
@@ -6994,7 +7093,7 @@ class IwayMapProvider extends BaseMapProvider {
         ),
         filter: ["to-boolean", ["get", "faceUser"]],
         enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _sectionMarkerLayerId),
+        belowLayerId: null,
       );
 
       // Layer 9: isPriority markers
@@ -7011,18 +7110,18 @@ class IwayMapProvider extends BaseMapProvider {
             "case",
             ["has", "signBoard"],
             1 / UnifiedMarkerCreator.signBoardRatio,
-            _kPriorityIconSize * _kIconScale,
+            _kPriorityIconSize,
           ],
           // A sign stands on its pole; the pins are centred.
           iconAnchor: ["case", ["has", "signBoard"], "bottom", "center"],
           iconAllowOverlap: true,
           textAllowOverlap: false,
           // Fades under the boundary patch like the other venue markers;
-          // see _patchMarkerOpacity.
-          iconOpacity: op(_patchMarkerOpacity()),
-          textOpacity: op(_patchMarkerOpacity()),
+          // see _markerOpacity.
+          iconOpacity: _mixedMarkerOpacity(op),
+          textOpacity: _mixedMarkerOpacity(op),
         )),
-        filter: ["to-boolean", ["get", "isPriority"]],
+        filter: _markerFilter(_priorityMarkerLayerId, ["to-boolean", ["get", "isPriority"]]),
         enableInteraction: true,
         belowLayerId: null,
       );
@@ -7041,8 +7140,9 @@ class IwayMapProvider extends BaseMapProvider {
           iconSize: _kMarkerIconSize * _kIconScale, // overlap-override markers
           iconAnchor: ["get", "iconAnchor"],
           textField: ["get", "title"],
+          textFont: LandmarkLook.labelFont,
           textSize: 14,
-          textColor: "#000000",
+          textColor: LandmarkLook.labelColor,
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           textAnchor: "top",
@@ -7062,18 +7162,18 @@ class IwayMapProvider extends BaseMapProvider {
           ],
           iconAllowOverlap: false,
           textAllowOverlap: false,
-          // Fades under the boundary patch; see _patchMarkerOpacity.
-          iconOpacity: op(_patchMarkerOpacity()),
-          textOpacity: op(_patchMarkerOpacity()),
+          // Fades under the boundary patch; see _markerOpacity.
+          iconOpacity: _mixedMarkerOpacity(op),
+          textOpacity: _mixedMarkerOpacity(op),
         )),
-        filter: [
+        filter: _markerFilter(_overlapOverrideMarkerLayerId, [
           "all",
           ["to-boolean", ["get", "overlapOverride"]],
           ["!", ["to-boolean", ["get", "isPriority"]]],
           ["!", ["to-boolean", ["get", "section"]]],
           ["!", ["to-boolean", ["get", "subSection"]]],
           ["!", ["to-boolean", ["get", "boundary"]]],
-        ],
+        ]),
         enableInteraction: true,
         belowLayerId: null,
       );
@@ -7124,6 +7224,8 @@ class IwayMapProvider extends BaseMapProvider {
                 "case",
                 ["has", "signBoard"],
                 1 / UnifiedMarkerCreator.signBoardRatio,
+                ["to-boolean", ["get", "isPriority"]],
+                1.0 * _kAnimalWebIconScale * _kPinScale,
                 1.0 * _kAnimalWebIconScale,
               ],
               _kSelectedMarkerIconSize * _kIconScale,
@@ -7155,8 +7257,16 @@ class IwayMapProvider extends BaseMapProvider {
             ],
             ["get", "title"],
           ],
+          // A marker keeps its label's font and colour when selected; a
+          // selected room / polygon label (no icon) keeps the regular text.
+          textFont: const [
+            "case",
+            ["to-boolean", ["get", "icon"]],
+            ["literal", LandmarkLook.labelFont],
+            ["literal", LandmarkLook.regularFont],
+          ],
           textSize: ["*", 14, 1.3], // keep this number equal to peakLabelScale above
-          textColor: "#000000",
+          textColor: LandmarkLook.labelColor,
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           // With an icon the label sits below it; a text-only marker keeps the
@@ -7220,8 +7330,9 @@ class IwayMapProvider extends BaseMapProvider {
           iconRotationAlignment: "viewport",
           iconAnchor: "center",
           textField: ["get", "title"],
+          textFont: LandmarkLook.labelFont,
           textSize: ["*", 14, ["get", "labelScale"]],
-          textColor: "#000000",
+          textColor: LandmarkLook.labelColor,
           textHaloColor: "#f8f9fa",
           textHaloWidth: 1.5,
           textAnchor: "top",
@@ -7238,6 +7349,8 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: null,
       );
 
+      await _addZoneLabelLayers(controller);
+
       _isClusteringEnabled = true;
       await _applyLayerPolicy(controller);
 
@@ -7247,9 +7360,9 @@ class IwayMapProvider extends BaseMapProvider {
       }
 
       // The marker layers are up now, so any fade recompute that was skipped
-      // by the guard in _refreshPatchFadeIfStale can safely run. No-ops when
+      // by the guard in _refreshZoomTiersIfStale can safely run. No-ops when
       // the polygons have not landed yet — that push calls back in itself.
-      await _refreshPatchFadeIfStale(controller);
+      await _refreshZoomTiersIfStale(controller);
     } catch (e, stack) {
       print('Error enabling marker layers: $e');
       print('Stack trace: $stack');
@@ -7424,18 +7537,6 @@ class IwayMapProvider extends BaseMapProvider {
   /// small rooms get big, stacked names.
   static const double _kRoomLabelFill = 0.85;
 
-  /// Flat room-name opacity: the boundary-patch fade ([_underPatchOpacity]'s
-  /// ramp) for every name, and additionally the section-patch fade
-  /// ([_withSectionIdHidden]) for names of rooms inside a section — the
-  /// polygon feature carries `sectionId` for those (see _updatePolygonSource).
-  Object? _roomLabelOpacity(_OpacityResolver op) {
-    final z = _fadeOutZoom;
-    final Object base = (!_fadeEnabled || z == null)
-        ? 1.0
-        : ["interpolate", ["linear"], ["zoom"], z - 0.5, 0.0, z, 1.0];
-    return _withSectionIdHidden(op, base);
-  }
-
   /// The flat room-name layer's properties (IwayplusVenue._roomNameProperties).
   SymbolLayerProperties _roomNameLayerProps(_OpacityResolver op) => SymbolLayerProperties(
         visibility: _visibility(_roomNameLayerId, internalVisible: _flatRoomLabels),
@@ -7456,7 +7557,7 @@ class IwayMapProvider extends BaseMapProvider {
         // Never drawn over a patch, same as the MapLibre provider's markers:
         // hidden under the venue boundary patch (zoomed far out) and, for
         // rooms inside a section, under that section's patch too.
-        textOpacity: _roomLabelOpacity(op),
+        textOpacity: _markerOpacity(op),
       );
 
   /// Which rooms get their name drawn: all, or while a route is highlighted
@@ -7524,13 +7625,8 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// Flat section-name opacity: the section patch's own fade, so the name
   /// shows exactly while its patch does (same ramp as [_sectionMarkerLayerId]).
-  Object? _sectionLabelOpacity(_OpacityResolver op) {
-    final z = _fadeOutZoom;
-    if (z == null) {
-      return op(const ["interpolate", ["linear"], ["zoom"], 17, 1.0, 18, 0.0]);
-    }
-    return _fadeRamp(op, () => op(_sectionRamp(z, 1.0)));
-  }
+  Object? _sectionLabelOpacity(_OpacityResolver op) =>
+      _zoomTiers.sectionOpacity(op(1.0));
 
   /// The flat section-name layer's properties: the room-name format
   /// ([_roomNameLayerProps]) applied to the section patches.
@@ -7569,8 +7665,12 @@ class IwayMapProvider extends BaseMapProvider {
   /// opaque section fill above the rooms; here rooms are 3D blocks in one
   /// depth-tested scene, so they have to fade out instead.
   Future<void> _addExtrudedRoomLayer(IwayMapController controller,
-      {required bool sectioned}) async {
-    final id = sectioned ? _extrudedSectionPolygonLayerId : _extrudedPolygonLayerId;
+      _RoomBlocks blocks) async {
+    final id = switch (blocks) {
+      _RoomBlocks.open => _extrudedPolygonLayerId,
+      _RoomBlocks.ownSection => _extrudedSectionPolygonLayerId,
+      _RoomBlocks.inSection => _extrudedInSectionPolygonLayerId,
+    };
     try {
       await controller.removeLayer(id);
     } catch (_) {}
@@ -7579,28 +7679,41 @@ class IwayMapProvider extends BaseMapProvider {
       id,
       _layerProps(id, (op) => FillExtrusionLayerProperties(
             visibility: _visibility(id),
-            fillExtrusionColor: ["get", "fillColor"],
+            fillExtrusionColor: _venueColor(const ["get", "fillColor"]),
             fillExtrusionHeight: ["get", "height"],
             fillExtrusionBase: ["get", "base_height"],
-            // Sectioned rooms come back only once the section patch has
-            // faded out (which is also after the boundary patch has gone).
-            fillExtrusionOpacity: sectioned
-                ? _hiddenUnderSectionOpacity(op)
-                : _underPatchOpacity(op, 1.0),
+            fillExtrusionOpacity: _blockOpacity(op, blocks),
           )),
       filter: [
         "all",
         ['has', 'height'],
         ["!", ["to-boolean", ["get", "hasPattern"]]],
-        sectioned
-            ? ["to-boolean", ["get", "sectionId"]]
-            : ["!", ["to-boolean", ["get", "sectionId"]]],
+        ...switch (blocks) {
+          _RoomBlocks.open => [
+              ["!", ["to-boolean", ["get", "sectionId"]]],
+            ],
+          _RoomBlocks.ownSection => [
+              ["to-boolean", ["get", "sectionId"]],
+              ["to-boolean", ["get", "ownSection"]],
+            ],
+          _RoomBlocks.inSection => [
+              ["to-boolean", ["get", "sectionId"]],
+              ["!", ["to-boolean", ["get", "ownSection"]]],
+            ],
+        },
       ],
       // Under the subsection layer — the slot it held when it was anchored
       // under the selected layer, before that moved above the section.
       belowLayerId: await _webSafeBelowLayerId(controller, _subSectionPolygonLayerId),
     );
   }
+
+  /// Opacity of a selected room with a height. 2D flattens this layer rather
+  /// than dropping the heights, so there it takes the flat highlight's
+  /// see-through opacity, as the same room has on MapLibre.
+  Object? _selectedRoomOpacity(_OpacityResolver op) => _config.immersive
+      ? _zoomTiers.revealedFrom(_zoomTiers.campus, op(1.0))
+      : op(LandmarkLook.selectedOpacity);
 
   Future<void> enablePolygonLayers(IwayMapController controller) async {
     try {
@@ -7617,18 +7730,7 @@ class IwayMapProvider extends BaseMapProvider {
         _layerProps(
             _sectionPolygonLayerId,
             (op) => _sectionPolygonProps(
-                  // `op` sits on the ramp's PEAK stop, not around the whole
-                  // expression. Wrapping the expression let a host override
-                  // replace the ramp with a constant, so a dimmed venue drew
-                  // section fills at every zoom instead of only across their
-                  // fade window. Here the override sets how strong the peak is
-                  // and the 0.0 stops stay 0.0.
-                  [
-                    "interpolate", ["linear"], ["zoom"],
-                    16, 0.0,
-                    17, op(1.0),
-                    17.5, 0.0
-                  ],
+                  _zoomTiers.sectionOpacity(op(1.0)),
                   visibility: _visibility(_sectionPolygonLayerId),
                 )),
         filter: [
@@ -7648,9 +7750,9 @@ class IwayMapProvider extends BaseMapProvider {
         _subSectionPolygonLayerId,
         _layerProps(_subSectionPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_subSectionPolygonLayerId),
-          fillColor: ["get", "fillColor"],
-          fillOpacity: _underPatchOpacity(op, const ["get", "fillOpacity"]),
-          fillOutlineColor: ["get", "strokeColor"],
+          fillColor: _venueColor(const ["get", "fillColor"]),
+          fillOpacity: _roomOpacity(op, const ["get", "fillOpacity"]),
+          fillOutlineColor: _venueColor(const ["get", "strokeColor"]),
         )),
         filter: [
           "all",
@@ -7660,8 +7762,8 @@ class IwayMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "hasPattern"]]],
         ],
         enableInteraction: false,
-        minzoom: 17.0,
-        maxzoom: 18.0,
+        minzoom: 17.0 + _zoomShift,
+        maxzoom: 18.0 + _zoomShift,
         belowLayerId: await _webSafeBelowLayerId(controller, _sectionPolygonLayerId),
       );
 
@@ -7676,9 +7778,11 @@ class IwayMapProvider extends BaseMapProvider {
         _selectedPlainPolygonLayerId,
         _layerProps(_selectedPlainPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_selectedPlainPolygonLayerId),
-          fillColor: "#4CAF50",
-          fillOpacity: _underPatchOpacity(op, 0.6),
-          fillOutlineColor: "#4CAF50",
+          fillColor: _venueColor(LandmarkLook.selectedFill),
+          // Constant, as on MapLibre: the patches lie over it and cover it
+          // where they are drawn, so a tap shows at every zoom.
+          fillOpacity: op(LandmarkLook.selectedOpacity),
+          fillOutlineColor: _venueColor(LandmarkLook.selectedFill),
         )),
         filter: [
           "all",
@@ -7697,13 +7801,10 @@ class IwayMapProvider extends BaseMapProvider {
         _layerProps(_selectedExtrudedPolygonLayerId,
             (op) => FillExtrusionLayerProperties(
           visibility: _visibility(_selectedExtrudedPolygonLayerId),
-          fillExtrusionColor: "#4CAF50",
+          fillExtrusionColor: _venueColor(LandmarkLook.selectedFill),
           fillExtrusionHeight: ["get", "height"],
           fillExtrusionBase: ["get", "base_height"],
-          // Zeroed in 2D by the renderer to suppress residual shading. That is
-          // an internal off, so it wins over a host override — otherwise
-          // dimming this group would resurrect extrusions in 2D.
-          fillExtrusionOpacity: _underPatchOpacity(op, 1.0),
+          fillExtrusionOpacity: _selectedRoomOpacity(op),
         )),
         filter: [
           "all",
@@ -7721,11 +7822,10 @@ class IwayMapProvider extends BaseMapProvider {
           _layerProps(_selectedExtrudedPolygonLayerId,
               (op) => FillExtrusionLayerProperties(
                     visibility: _visibility(_selectedExtrudedPolygonLayerId),
-                    fillExtrusionColor: "#4CAF50",
+                    fillExtrusionColor: _venueColor(LandmarkLook.selectedFill),
                     fillExtrusionHeight: ["get", "height"],
                     fillExtrusionBase: ["get", "base_height"],
-                    fillExtrusionOpacity:
-                        _underPatchOpacity(op, 1.0),
+                    fillExtrusionOpacity: _selectedRoomOpacity(op),
                   )),
           filter: [
             "all",
@@ -7737,19 +7837,22 @@ class IwayMapProvider extends BaseMapProvider {
           // below it, which keeps it above the section and the flat selected
           // highlight, as at creation.
           belowLayerId: await _webSafeBelowLayerId(
-              controller, _patchAbovePolygonLayerId),
+              controller, _patchAboveCampusPolygonLayerId),
         );
       };
 
       /// 4️⃣ EXTRUDED — rooms outside any section, and (separately) rooms
       /// inside one, which hide under the section patch like MapLibre's
       /// layers above it.
-      await _addExtrudedRoomLayer(controller, sectioned: false);
+      await _addExtrudedRoomLayer(controller, _RoomBlocks.open);
       _layerReAdders[_extrudedPolygonLayerId] =
-          () => _addExtrudedRoomLayer(controller, sectioned: false);
-      await _addExtrudedRoomLayer(controller, sectioned: true);
+          () => _addExtrudedRoomLayer(controller, _RoomBlocks.open);
+      await _addExtrudedRoomLayer(controller, _RoomBlocks.ownSection);
       _layerReAdders[_extrudedSectionPolygonLayerId] =
-          () => _addExtrudedRoomLayer(controller, sectioned: true);
+          () => _addExtrudedRoomLayer(controller, _RoomBlocks.ownSection);
+      await _addExtrudedRoomLayer(controller, _RoomBlocks.inSection);
+      _layerReAdders[_extrudedInSectionPolygonLayerId] =
+          () => _addExtrudedRoomLayer(controller, _RoomBlocks.inSection);
 
       /// 5️⃣ NORMAL
       await controller.addFillLayer(
@@ -7757,9 +7860,9 @@ class IwayMapProvider extends BaseMapProvider {
         _normalPolygonLayerId,
         _layerProps(_normalPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_normalPolygonLayerId),
-          fillColor: ["get", "fillColor"],
-          fillOpacity: _underPatchOpacity(op, const ["get", "fillOpacity"]),
-          fillOutlineColor: ["get", "strokeColor"],
+          fillColor: _venueColor(const ["get", "fillColor"]),
+          fillOpacity: _roomOpacity(op, const ["get", "fillOpacity"]),
+          fillOutlineColor: _venueColor(const ["get", "strokeColor"]),
         )),
         filter: [
           "all",
@@ -7779,9 +7882,9 @@ class IwayMapProvider extends BaseMapProvider {
         _patternPolygonLayerId,
         _layerProps(_patternPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_patternPolygonLayerId),
-          fillColor: ["get", "fillColor"],
-          fillOpacity: _underPatchOpacity(op, const ["get", "fillOpacity"]),
-          fillOutlineColor: ["get", "strokeColor"],
+          fillColor: _venueColor(const ["get", "fillColor"]),
+          fillOpacity: _roomOpacity(op, const ["get", "fillOpacity"]),
+          fillOutlineColor: _venueColor(const ["get", "strokeColor"]),
           fillPattern: ["get", "pattern"],
         )),
         filter: [
@@ -7801,9 +7904,9 @@ class IwayMapProvider extends BaseMapProvider {
         _patchBelowPolygonLayerId,
         _layerProps(_patchBelowPolygonLayerId, (op) => FillLayerProperties(
           visibility: _visibility(_patchBelowPolygonLayerId),
-          fillColor: ["get", "fillColor"],
+          fillColor: _venueColor(const ["get", "fillColor"]),
           fillOpacity: op(const ["get", "fillOpacity"]),
-          fillOutlineColor: ["get", "strokeColor"],
+          fillOutlineColor: _venueColor(const ["get", "strokeColor"]),
         )),
         filter: [
           "all",
@@ -7812,7 +7915,7 @@ class IwayMapProvider extends BaseMapProvider {
           ["!", ["to-boolean", ["get", "hasPattern"]]],
         ],
         enableInteraction: false,
-        minzoom: 13.5,
+        minzoom: 13.5 + _zoomShift,
         belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
       );
 
@@ -7826,32 +7929,34 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
       );
 
-      /// 8️⃣ PATCH ABOVE (zoom < 14 → top-most)
-      await controller.addFillLayer(
-        _polygonSourceId,
-        _patchAbovePolygonLayerId,
-        _layerProps(_patchAbovePolygonLayerId, (op) => FillLayerProperties(
-          visibility: _visibility(_patchAbovePolygonLayerId),
-          fillColor: ["get", "fillColorSecondary"],
-          // Override on the peak stop only — see the section layer above.
-          fillOpacity: [
-            "interpolate",
-            ["linear"],
-            ["zoom"],
-            13, op(1.0),
-            14, 0.0
+      /// 8️⃣ PATCH ABOVE the campus, then above each building, both directly
+      /// under the polylines: the building patches draw on top while the two
+      /// cross-fade.
+      for (final campus in [true, false]) {
+        final id = campus
+            ? _patchAboveCampusPolygonLayerId
+            : _patchAbovePolygonLayerId;
+        await controller.addFillLayer(
+          _polygonSourceId,
+          id,
+          _layerProps(id, (op) => FillLayerProperties(
+            visibility: _visibility(id),
+            fillColor: ["get", "fillColorSecondary"],
+            fillOpacity:
+                campus ? _campusPatchOpacity(op) : _buildingPatchOpacity(op),
+            fillOutlineColor: ["get", "strokeColor"],
+          )),
+          filter: [
+            "all",
+            ["to-boolean", ["get", "boundary"]],
+            campus ? _kOnCampus : ["!", _kOnCampus],
+            ["!", ["has", "height"]],
+            ["!", ["to-boolean", ["get", "hasPattern"]]],
           ],
-          fillOutlineColor: ["get", "strokeColor"],
-        )),
-        filter: [
-          "all",
-          ["to-boolean", ["get", "boundary"]],
-          ["!", ["has", "height"]],
-          ["!", ["to-boolean", ["get", "hasPattern"]]],
-        ],
-        enableInteraction: false,
-        belowLayerId: await _webSafeBelowLayerId(controller, _polylineLayerId),
-      );
+          enableInteraction: false,
+          belowLayerId: await _webSafeBelowLayerId(controller, _polylineLayerId),
+        );
+      }
 
       /// 9️⃣ ROOM NAMES (flat, fitted inside each room)
       await _addRoomNameLayer(controller);
@@ -7862,7 +7967,6 @@ class IwayMapProvider extends BaseMapProvider {
       _layerReAdders[_sectionNameLayerId] = () => _addSectionNameLayer(controller);
 
       _isPolygonLayersEnabled = true;
-      if (_mapFaded) await _addMapFadeLayer(controller);
       await _applyLayerPolicy(controller);
 
       if (_polygons.isNotEmpty) {
@@ -7874,161 +7978,20 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  Future<void> _refreshPatchAboveOpacity(
-      IwayMapController controller, {
-        Size? screenSize,
-      }) async {
-    // Steps 2-4 below remove/re-add the patch-above and section MARKER layers
-    // and then set properties on the rest of them, so none of it can run before
-    // [enableMarkerLayers] has created them.
-    //
-    // It could: enablePolygonLayers runs first in onStyleLoadedCallback and
-    // ends by pushing its source, which reaches here via _updatePolygonSource →
-    // _refreshPatchFadeIfStale. That path used to re-add
-    // patch-above-markers-layer while marker layers did not exist yet, and the
-    // damage was silent and total — removeLayer no-ops on a missing layer, so
-    // the re-add SUCCEEDED and left the layer sitting there. enableMarkerLayers
-    // then threw CannotAddLayerException("Layer patch-above-markers-layer
-    // already exists") partway through, aborting before `_isClusteringEnabled =
-    // true` and before it pushed `_symbols` to the source, so the map rendered
-    // with no markers at all and only a caught print to show for it.
-    //
-    // Nothing is lost by skipping: onStyleLoadedCallback calls this again after
-    // every enable*Layers has run, which is where the real fade thresholds get
-    // applied.
+  /// Derives the zoom tiers from the venue and pushes them to every layer that
+  /// depends on them; the venue counts as drawn from here on.
+  Future<void> _applyZoomTiers(IwayMapController controller) async {
+    // The label layers are re-added below, which must not happen before
+    // [enableMarkerLayers] has created the marker layers they are anchored on.
+    // It calls back in (via _refreshZoomTiersIfStale) once it is done, and
+    // onStyleLoadedCallback calls this after every enable*Layers has run.
     if (!_isClusteringEnabled) return;
 
-    // Same stable, per-venue value as _refreshPatchFadeIfStale (see
-    // _computeFadeOutZoom) — computing it here from screenSize/_polygons
-    // directly is what let the two callers disagree and flip the fade zoom.
-    if (screenSize != null) _screenSize = screenSize;
-    final fitZoom = _computeFadeOutZoom() ?? _fadeOutZoom ?? 17.0;
+    _campusZoom = _computeCampusZoom() ?? _campusZoom;
+    _hasCampus = _computeHasCampus();
+    print('zoom tiers: $_zoomTiers');
 
-    final fadeOutZoom = fitZoom;
-    final fadeInZoom  = fitZoom - 0.5;
-
-    _fadeOutZoom = fadeOutZoom;
-
-    // 1. Boundary polygon fade layer
-    // Full property set. This used to send only fillColor + fillOpacity, which
-    // — setLayerProperties replacing rather than merging — reset
-    // fill-outline-color to its default on every venue render.
-    await controller.setLayerProperties(
-      _patchAbovePolygonLayerId,
-      _layerProps(_patchAbovePolygonLayerId, (op) => FillLayerProperties(
-        visibility: _visibility(_patchAbovePolygonLayerId),
-        fillColor: ["get", "fillColorSecondary"],
-        fillOpacity: _fadeRamp(op, () => [
-          "interpolate", ["linear"], ["zoom"],
-          fadeInZoom, op(1.0),
-          fadeOutZoom, 0.0,
-        ]),
-        fillOutlineColor: ["get", "strokeColor"],
-      )),
-    );
-
-    // 2. Boundary marker fade layer — remove and re-add to update maxzoom
-    await controller.removeLayer(_patchAboveMarkerLayerId);
-    await controller.addSymbolLayer(
-      _clusterSourceId,
-      _patchAboveMarkerLayerId,
-      _layerProps(
-          _patchAboveMarkerLayerId,
-          (op) => _patchAboveMarkerProps(
-                // The venue name belongs to the whole-venue (boundary) patch:
-                // shown over it, and fading out with it as the section
-                // patches come in — not shown on the section overview.
-                opacity: _fadeRamp(op, () => op([
-                  "interpolate", ["linear"], ["zoom"],
-                  fadeInZoom, 1.0,
-                  fadeOutZoom, 0.0,
-                ])),
-                allowOverlap: true,
-                visibility: _visibility(_patchAboveMarkerLayerId),
-              )),
-      filter: ["to-boolean", ["get", "boundary"]],
-      enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-      maxzoom: fadeOutZoom,
-    );
-
-    print("fadeOutZoom $fadeOutZoom");
-
-    // Full property set — passing only fillOpacity here is what dropped
-    // fill-color and left the sections rendering black.
-    await controller.setLayerProperties(
-      _sectionPolygonLayerId,
-      _layerProps(
-          _sectionPolygonLayerId,
-          (op) => _sectionPolygonProps(
-                // Fades in as the boundary patch fades out (bottom two stops,
-                // see _underPatchOpacity) and out where the buildings take
-                // over (top two).
-                _fadeRamp(op, () => _sectionRamp(fadeOutZoom, op(1.0))),
-                visibility: _visibility(_sectionPolygonLayerId),
-              )),
-    );
-    await controller.setLayerProperties(
-      _sectionTintLayerId,
-      _layerProps(_sectionTintLayerId, _sectionTintProps),
-    );
-    await controller.removeLayer(_sectionMarkerLayerId);
-    await controller.addSymbolLayer(
-      _clusterSourceId,
-      _sectionMarkerLayerId,
-      _layerProps(
-          _sectionMarkerLayerId,
-          (op) => _sectionMarkerProps(
-                opacity: _fadeRamp(op, () => op(_sectionRamp(fadeOutZoom, 1.0))),
-                visibility: _visibility(_sectionMarkerLayerId),
-              )),
-      filter: ["to-boolean", ["get", "section"]],
-      enableInteraction: true,
-      belowLayerId: await _webSafeBelowLayerId(controller, _fixedMarkerLayerId),
-    );
-
-    await _refreshMarkerLayerMinZooms(controller, fadeOutZoom);
-
-    // The flat and extruded polygon layers fade against the boundary patch
-    // (_underPatchOpacity), whose zoom was just recomputed. Same chain and
-    // forced-rebuild reasoning as the furniture below.
-    _reAddedState
-      ..remove(_extrudedPolygonLayerId)
-      ..remove(_extrudedSectionPolygonLayerId)
-      ..remove(_selectedExtrudedPolygonLayerId)
-      ..remove(_roomNameLayerId)
-      ..remove(_sectionNameLayerId);
-    await _applyLayerPolicy(controller, force: true, only: [
-      _normalPolygonLayerId,
-      _patternPolygonLayerId,
-      _subSectionPolygonLayerId,
-      // Room names fade against the same boundary/section windows.
-      _roomNameLayerId,
-      // Section names follow the section ramp just recomputed.
-      _sectionNameLayerId,
-      _selectedPlainPolygonLayerId,
-      _extrudedPolygonLayerId,
-      _extrudedSectionPolygonLayerId,
-      _selectedExtrudedPolygonLayerId,
-    ]);
-
-    // Furniture fades against the section ramp just retuned above. The fill
-    // takes a property push; the extrusion only changes by being rebuilt, and
-    // the policy chain skips a rebuild when the host state is unchanged, so
-    // drop the cached state to force it. Going through the chain keeps this
-    // from interleaving with a policy apply (see _policyApplyChain).
-    if (_isFurnitureLayerEnabled) {
-      _reAddedState.remove(_furnitureLayerId);
-      _reAddedState.remove(_furnitureOpenLayerId);
-      await _applyLayerPolicy(controller,
-          only: [_furnitureFillLayerId, _furnitureLayerId, _furnitureOpenLayerId], force: true);
-    }
-
-    // The two label layers above were torn down and re-added, so re-arm the
-    // policy on them — a re-added layer is born from the builder, but a host
-    // that hid them before this ran needs the state pushed again.
-    await _applyLayerPolicy(controller,
-        only: [_patchAboveMarkerLayerId, _sectionMarkerLayerId]);
+    await _pushZoomTiers(controller);
 
     // The venue is now genuinely on screen: polygons pushed, patch and section
     // fade curves applied, marker layers retuned. This is the point hosts need
@@ -8048,141 +8011,143 @@ class IwayMapProvider extends BaseMapProvider {
     }
   }
 
-  /// The venue marker fade for fit zoom [fadeOutZoom]: 0 at
-  /// `fadeOutZoom - 0.5`, 1 at `fadeOutZoom`.
-  ///
-  /// Markers fade out over the same span the boundary patch fades in (see
-  /// [_underPatchOpacity]), so they are gone once the patch is fully drawn.
-  /// Was a full zoom level (→ -1), which left them drawn over the opaque patch
-  /// for half a level. Before the fit zoom is known this is the creation ramp.
-  ///
-  /// Collapsed rather than routed through [_fadeRamp]: every use is
-  /// `op(expression)` — the resolver always wraps the whole value — so it
-  /// yields a flat 1.0 with the fade off.
-  Object _markerVenueFade([double? fadeOutZoom]) {
-    if (!_fadeEnabled) return 1.0;
-    final z = fadeOutZoom ?? _fadeOutZoom;
-    if (z == null) return _kDefaultMarkerOpacity;
-    return [
-      "interpolate", ["linear"], ["zoom"],
-      z - 0.5, 0.0,
-      z, 1.0,
-    ];
+  Future<void>? _tierPushChain;
+
+  /// Pushes [_zoomTiers] to every layer that depends on them. Their builders
+  /// read the tiers live, so this only re-runs them.
+  Future<void> _pushZoomTiers(IwayMapController controller) {
+    final next = (_tierPushChain ?? Future<void>.value())
+        .then((_) => _pushZoomTiersOnce(controller));
+    _tierPushChain = next.catchError((_) {});
+    return next;
   }
 
-  /// [_markerVenueFade] for layers that had NO zoom fade before it: null
-  /// (fully drawn, as before) until the fit zoom is known, rather than the
-  /// 12 → 14 creation ramp the other marker layers start on.
-  Object? _patchMarkerOpacity() =>
-      _fadeOutZoom == null ? null : _markerVenueFade();
+  Future<void> _pushZoomTiersOnce(IwayMapController controller) async {
+    if (!_isClusteringEnabled) return;
 
-  /// Whether [zoom] is far enough under the venue fit zoom that the boundary
-  /// patch covers the venue and the venue markers have (mostly) faded out —
-  /// past the midpoint of [_markerVenueFade]. Faded symbols are still placed
-  /// and still returned by queryRenderedFeatures, so taps must skip them.
-  bool _underBoundaryPatchAt(double? zoom) {
-    final z = _fadeOutZoom;
-    if (!_fadeEnabled || z == null || zoom == null) return false;
-    return zoom < z - 0.25;
-  }
+    await _addZoneLabelLayers(controller);
 
-  Future<void> _refreshMarkerLayerMinZooms(
-      IwayMapController controller,
-      double fadeOutZoom,
-      ) async {
-    // Markers fade out over the same span the boundary patch fades in
-    // (fadeOutZoom → fadeOutZoom - 0.5, see _underPatchOpacity), so they are
-    // gone once the patch is fully drawn. Was a full zoom level (→ -1), which
-    // left them drawn over the opaque patch for half a level.
-    final Object opacityExpression = _markerVenueFade(fadeOutZoom);
-
-    // ── BOTH PLATFORMS ──────────────────────────────────────────────────────
-    //
-    // Pushes each layer's FULL property set rather than the two opacity/sort
-    // keys. The load-bearing line is `symbol-sort-key`: a partial call that
-    // names it OVERWRITES it, and the bare `_kSortKeyExpression` discards the
-    // per-layer base set in [enableMarkerLayers] (text 0, fixed 1000, icon
-    // 2000/3000, customRendering 1500).
-    //
-    // That base is what orders the layers in MapLibre's single collision pass.
-    // Flatten every marker to ~0 and they all tie, so which layer keeps its
-    // marker in a collision stops being decided by the layer at all.
-    //
-    // Zoo fix (2026-09-11): customRendering used to re-sort to 4000, i.e. after
-    // every other layer including the plain amenity icons, so animal photo
-    // composites routinely lost collisions — even against unrelated icons
-    // nowhere near as important as the photo itself. customRendering now has
-    // its own base (1500), ahead of the icon layers, so it only loses to
-    // text/fixed wayfinding furniture.
-    //
-    // Was web-only; native ran the partial branch below, as ea627c6 does.
-    // Restoring the bases on native is a deliberate divergence from ea627c6.
-    await controller.setLayerProperties(
+    // These only change by being rebuilt, and the policy chain skips a rebuild
+    // when the host state is unchanged — drop the cached state to force it.
+    // Going through the chain keeps this from interleaving with a policy apply
+    // (see _policyApplyChain).
+    for (final id in [
+      _extrudedPolygonLayerId,
+      _extrudedSectionPolygonLayerId,
+      _extrudedInSectionPolygonLayerId,
+      _selectedExtrudedPolygonLayerId,
+      _roomNameLayerId,
+      _sectionNameLayerId,
+      _furnitureLayerId,
+      _furnitureOpenLayerId,
+    ]) {
+      _reAddedState.remove(id);
+    }
+    await _applyLayerPolicy(controller, force: true, only: [
+      _sectionPolygonLayerId,
+      _sectionTintLayerId,
+      _subSectionPolygonLayerId,
+      _normalPolygonLayerId,
+      _patternPolygonLayerId,
+      _patchBelowPolygonLayerId,
+      _selectedPlainPolygonLayerId,
+      _extrudedPolygonLayerId,
+      _extrudedSectionPolygonLayerId,
+      _extrudedInSectionPolygonLayerId,
+      _selectedExtrudedPolygonLayerId,
+      _patchAboveCampusPolygonLayerId,
+      _patchAbovePolygonLayerId,
+      _roomNameLayerId,
+      _sectionNameLayerId,
       _normalTextMarkerLayerId,
-      _layerProps(
-          _normalTextMarkerLayerId,
-          (op) => _normalTextLayerProps(
-              // Text markers with a sectionId hide under their section.
-              _withSectionIdHidden(op, opacityExpression),
-              // Hidden while room names are drawn flat (_roomNameLayerId).
-              visibility: _visibility(_normalTextMarkerLayerId,
-                  internalVisible: !_flatRoomLabels))),
-    );
-
-    await controller.setLayerProperties(
       "$_normalIconMarkerLayerId-withSectionId",
-      _layerProps(
-          "$_normalIconMarkerLayerId-withSectionId",
-          (op) => _normalIconLayerProps(
-              sortBase: 3000,
-              // Not the venue fade-in: these stay hidden until the section
-              // patch they belong to has faded out.
-              opacity: _hiddenUnderSectionOpacity(op),
-              visibility:
-                  _visibility("$_normalIconMarkerLayerId-withSectionId"))),
-    );
-
-    await controller.setLayerProperties(
       "$_normalIconMarkerLayerId-withoutSectionId",
-      _layerProps(
-          "$_normalIconMarkerLayerId-withoutSectionId",
-          (op) => _normalIconLayerProps(
-              sortBase: 2000,
-              opacity: op(opacityExpression),
-              visibility: _visibility(
-                  "$_normalIconMarkerLayerId-withoutSectionId"))),
-    );
-
-    await controller.setLayerProperties(
+      _markerDotLayerId,
       _customRenderingMarkerLayerId,
-      _layerProps(
-          _customRenderingMarkerLayerId,
-          (op) => _customRenderingLayerProps(
-              _withSectionIdHidden(op, opacityExpression),
-              visibility: _visibility(_customRenderingMarkerLayerId))),
-    );
-
-    // Their builders read the fit zoom themselves (_patchMarkerOpacity), so
-    // re-running them through the policy chain picks up the new fade.
-    await _applyLayerPolicy(controller,
-        force: true,
-        only: [_priorityMarkerLayerId, _overlapOverrideMarkerLayerId]);
-
-    // Icon and label share the venue fade. Both are wrapped, so a host
-    // override collapses them to the same value.
-    await controller.setLayerProperties(
       _fixedMarkerLayerId,
-      _layerProps(
-          _fixedMarkerLayerId,
-          (op) => _fixedMarkerLayerProps(
-                // Was the creation ramp (12 → 14), independent of the venue;
-                // it now fades under the boundary patch like its label.
-                iconOpacity: op(opacityExpression),
-                textOpacity: op(opacityExpression),
-                visibility: _visibility(_fixedMarkerLayerId,
-                    internalVisible: !_config.immersive),
-              )),
+      _priorityMarkerLayerId,
+      _overlapOverrideMarkerLayerId,
+      _subSectionMarkerLayerId,
+      if (_isFurnitureLayerEnabled) ...[
+        _furnitureFillLayerId,
+        _furnitureLayerId,
+        _furnitureOpenLayerId,
+      ],
+    ]);
+
+    // The section edge may have moved past the camera.
+    await _syncSectionedMarkers(controller, controller.cameraPosition?.zoom);
+  }
+
+  /// (Re-)adds the section, building and campus label layers.
+  ///
+  /// Each is drawn only inside its tier, and that range is an addLayer
+  /// argument, so a tier change re-adds them. Outside it a label is not merely
+  /// transparent but not placed at all, so it cannot knock out a landmark.
+  ///
+  /// Symbol layers are placed top-down and each of these is added directly
+  /// under the priority pins, so the last one wins: campus over building over
+  /// section, and all of them over the landmarks they replace.
+  Future<void> _addZoneLabelLayers(IwayMapController controller) async {
+    final t = _zoomTiers;
+    Future<void> add(String id, SymbolLayerProperties Function(_OpacityResolver) build,
+        List<Object> filter, {double? minzoom, double? maxzoom}) async {
+      try {
+        await controller.removeLayer(id);
+      } catch (_) {
+        // Not there yet (first creation, or a fresh style).
+      }
+      await controller.addSymbolLayer(
+        _clusterSourceId,
+        id,
+        _layerProps(id, build),
+        filter: filter,
+        enableInteraction: true,
+        belowLayerId: await _webSafeBelowLayerId(controller, _priorityMarkerLayerId),
+        minzoom: minzoom,
+        maxzoom: maxzoom,
+      );
+    }
+
+    await add(
+      _sectionMarkerLayerId,
+      (op) => _sectionMarkerProps(
+        opacity: _zoomTiers.sectionOpacity(op(1.0)),
+        visibility: _visibility(_sectionMarkerLayerId),
+      ),
+      ["to-boolean", ["get", "section"]],
+      minzoom: t.lowEnd(t.building),
+      maxzoom: t.section,
     );
+    await add(
+      _patchAboveMarkerLayerId,
+      (op) => _patchAboveMarkerProps(
+        opacity: _zoomTiers.buildingPatchOpacity(op(1.0)),
+        allowOverlap: false,
+        visibility: _visibility(_patchAboveMarkerLayerId),
+      ),
+      ["all", ["to-boolean", ["get", "boundary"]], ["!", _kOnCampus]],
+      minzoom: _hasCampus ? t.lowEnd(t.campus) : null,
+      maxzoom: t.building,
+    );
+    await add(
+      _patchAboveCampusMarkerLayerId,
+      (op) => _patchAboveMarkerProps(
+        opacity: _zoomTiers.campusPatchOpacity(op(1.0)),
+        allowOverlap: true,
+        visibility: _visibility(_patchAboveCampusMarkerLayerId),
+      ),
+      ["all", ["to-boolean", ["get", "boundary"]], _kOnCampus],
+      maxzoom: t.campus,
+    );
+
+    // A re-added layer is born from its builder, but a host that hid it before
+    // needs the state pushed again.
+    await _applyLayerPolicy(controller, only: [
+      _sectionMarkerLayerId,
+      _patchAboveMarkerLayerId,
+      _patchAboveCampusMarkerLayerId,
+    ]);
   }
 
   double _calculateFitZoom(List<GeoJsonPolygon> polygons, {Size? screenSize}) {
@@ -8325,6 +8290,57 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
 
+      // The small arrows along the route, in place of the dots.
+      final shift = _zoomShift;
+      final arrows = TurnArrows.smallArrows.entries;
+      await controller.addLineLayer(
+        _polylineSourceId,
+        _pathArrowLayerId,
+        _layerProps(_pathArrowLayerId, (op) => LineLayerProperties(
+          visibility: _visibility(_pathArrowLayerId,
+              internalVisible: _routeStyle.dots == false),
+          linePattern: [
+            "step", ["zoom"], _pathArrowImageId(arrows.first.key),
+            for (final a in arrows.skip(1)) ...[a.key + shift, _pathArrowImageId(a.key)],
+          ],
+          // As wide as the arrow's 32 pixel image is tall.
+          lineWidth: [
+            "interpolate", ["linear"], ["zoom"],
+            for (final a in arrows) ...[a.key + shift, 32 / _mapLibreImageRatio * a.value.$2],
+          ],
+          lineOpacity: op(const ["get", "lineOpacity"]),
+          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
+        )),
+        filter: [
+          "all",
+          ["to-boolean", ["get", "path"]],
+          ["==", ["get", "style"], "solid"],
+          ["!", ["to-boolean", ["get", "isGreyOverlay"]]],
+        ],
+        enableInteraction: false,
+        belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
+      );
+
+      // The arrows on the turns.
+      await _addSymbolLayerSafe(controller,
+        _pathCornerSourceId,
+        _pathBigArrowLayerId,
+        SymbolLayerProperties(
+          symbolSortKey: -999999,
+          iconImage: const ["get", "icon"],
+          iconSize: TurnArrows.iconSizeExpression(shift),
+          iconRotationAlignment: 'map',
+          iconPitchAlignment: 'map', // flat on the floor in 3D
+          iconRotate: const ["get", "bearing"],
+          iconAnchor: 'center', // on the bend
+          iconAllowOverlap: true,
+          iconIgnorePlacement: false,
+          iconPadding: 0,
+        ),
+        filter: ["to-boolean", ["get", "arrowFits"]],
+        minzoom: TurnArrows.minZoom + shift,
+      );
+
       // Dashed path lines
       await controller.addLineLayer(
         _polylineSourceId,
@@ -8383,6 +8399,21 @@ class IwayMapProvider extends BaseMapProvider {
   Future<void> _addTurnBubbleLayer(IwayMapController controller) async {
     // Add after marker layers so route labels and landmark icons cannot draw
     // over the callout. Its source is created by enablePolylineLayers.
+    await _addSymbolLayerSafe(controller,
+      _pathCornerSourceId,
+      _turnCalloutLayerId,
+      const SymbolLayerProperties(
+        symbolSortKey: ["*", ["get", "turnSharpness"], -1],
+        iconImage: ["get", "turnBubbleIcon"],
+        iconAnchor: "bottom",
+        iconOffset: [0, -8],
+        iconAllowOverlap: true,
+        iconIgnorePlacement: true,
+        iconPadding: 8,
+      ),
+      filter: ["to-boolean", ["get", "showCallout"]],
+      minzoom: TurnArrows.minZoom + _zoomShift,
+    );
     await _addSymbolLayerSafe(controller,
       _pathCornerSourceId,
       _turnBubbleLayerId,
@@ -8888,10 +8919,13 @@ class IwayMapProvider extends BaseMapProvider {
         return;
       }
 
-      selectedLocation = SelectedLocation(
-        polyID: polyIDInsideMarker,
-        polygon: polygon,
-        marker: marker,
+      _setSelectedLocation(
+        controller,
+        SelectedLocation(
+          polyID: polyIDInsideMarker,
+          polygon: polygon,
+          marker: marker,
+        ),
       );
 
       // 1. Kick off visual updates immediately for tap feedback.
@@ -9027,7 +9061,7 @@ class IwayMapProvider extends BaseMapProvider {
           await controller.animateCamera(
             CameraUpdate.newLatLngZoom(
               LatLng(marker.position.latitude, marker.position.longitude),
-              18,
+              _toMapZoom(18),
             ),
             duration: const Duration(milliseconds: 900),
           );
@@ -9047,7 +9081,7 @@ class IwayMapProvider extends BaseMapProvider {
       }
     } catch (e, stackTrace) {
       print('Error selecting location: $e\n$stackTrace');
-      selectedLocation = null;
+      _setSelectedLocation(controller, null);
     }
   }
 
@@ -9062,9 +9096,13 @@ class IwayMapProvider extends BaseMapProvider {
 
     final polyID = selectedLocation!.polyID;
     if (polyID.isEmpty) {
-      selectedLocation = null;
+      _setSelectedLocation(controller, null);
       return;
     }
+
+    // Before the pushes below: cleared after them, it also dropped a
+    // selection made while they ran.
+    _setSelectedLocation(controller, null);
 
     try {
       await _updatePolygonSource(controller, selectPolygonIds: null);
@@ -9096,11 +9134,8 @@ class IwayMapProvider extends BaseMapProvider {
         selectedMarkerId: null,
         scheduleSettleRepushes: false,
       );
-
-      selectedLocation = null;
     } catch (e, stackTrace) {
       print('Error deselecting location: $e\n$stackTrace');
-      selectedLocation = null;
     }
   }
 
@@ -9208,12 +9243,6 @@ class IwayMapProvider extends BaseMapProvider {
   /// Whether the route's map fade is on.
   bool _mapFaded = false;
 
-  /// The white wash [addMapFade] lays over the venue, as strong as the MapLibre
-  /// provider's. A layer of its own and not a recoloured
-  /// [_patchAbovePolygonLayerId]: that one lies under the furniture, and this
-  /// map draws a fill under any 3D layer below all the rooms.
-  final String _mapFadeLayerId = 'map-fade-layer';
-
   @override
   Future<void> addMapFade(controller) => _setMapFaded(controller, true);
 
@@ -9223,37 +9252,7 @@ class IwayMapProvider extends BaseMapProvider {
   Future<void> _setMapFaded(dynamic controller, bool faded) async {
     if (controller is! IwayMapController || _mapFaded == faded) return;
     _mapFaded = faded;
-    // A route is still drawn when its fade cannot be.
-    try {
-      if (faded) {
-        await _addMapFadeLayer(controller);
-      } else {
-        await controller.removeLayer(_mapFadeLayerId);
-      }
-    } catch (e) {
-      print('map fade failed: $e');
-    }
-  }
-
-  Future<void> _addMapFadeLayer(IwayMapController controller) async {
-    if (!_isPolygonLayersEnabled) return; // enablePolygonLayers adds it
-    try {
-      await controller.removeLayer(_mapFadeLayerId);
-    } catch (_) {}
-    // The route's own overlay covers everything but the route.
-    if (_routeStyle.highlight != false) return;
-    await controller.addFillLayer(
-      _polygonSourceId,
-      _mapFadeLayerId,
-      const FillLayerProperties(fillColor: '#FFFFFF', fillOpacity: 0.5),
-      filter: [
-        "all",
-        ["to-boolean", ["get", "boundary"]],
-        ["!", ["has", "height"]],
-        ["!", ["to-boolean", ["get", "hasPattern"]]],
-      ],
-      enableInteraction: false,
-    );
+    await _pushZoomTiers(controller);
   }
 
   // ---------------------------------------------------------------------------
@@ -9274,12 +9273,23 @@ class IwayMapProvider extends BaseMapProvider {
     _circleAnimationTimer = null;
   }
 
+  /// The MapLibre provider's basemap. The plain colour under it is that of its
+  /// tiles, for the moment before they load (and offline).
   static const String osmRasterStyle = '''
 {
   "version": 8,
-  "name": "Plain background",
+  "name": "Esri Dark Gray Canvas",
   "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
   "sources": {
+    "osm-tiles": {
+      "type": "raster",
+      "tiles": [
+        "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
+      ],
+      "tileSize": 256,
+      "attribution": "© Esri, HERE, Garmin, © OpenStreetMap contributors",
+      "maxzoom": 16
+    },
     "empty": {
       "type": "geojson",
       "data": { "type": "FeatureCollection", "features": [] }
@@ -9289,7 +9299,16 @@ class IwayMapProvider extends BaseMapProvider {
     {
       "id": "plain-background",
       "type": "background",
-      "paint": { "background-color": "#EFEFEF" }
+      "paint": { "background-color": "#69696A" }
+    },
+    {
+      "id": "osm-tiles-layer",
+      "type": "raster",
+      "source": "osm-tiles",
+      "paint": {
+        "raster-brightness-min": 0.18,
+        "raster-brightness-max": 1.0
+      }
     },
     {
       "id": "font-anchor",
@@ -9304,3 +9323,7 @@ class IwayMapProvider extends BaseMapProvider {
 }
 ''';
 }
+
+/// Which rooms with a height a layer draws: those outside every section, those
+/// the data puts in one, and those that only stand in one.
+enum _RoomBlocks { open, ownSection, inSection }

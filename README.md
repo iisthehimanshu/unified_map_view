@@ -94,6 +94,8 @@ The other entry points are `google.dart` and `mapbox.dart`, exporting `GoogleMap
 
 ## Iway configuration
 
+By default the Iway map is set up like the MapLibre map, with every Iway extra off. Turn extras on or off for the whole app in [`lib/src/feature_config.dart`](lib/src/feature_config.dart).
+
 Use `MapStyleConfig` with an `iway:` block or update options through the controller. Other providers ignore these options. Unspecified fields retain their current values.
 
 ```dart

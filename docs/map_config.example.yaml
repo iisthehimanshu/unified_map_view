@@ -36,38 +36,38 @@ greyscale: false
 fade: true
 
 # Options of the iway map (other providers ignore them). The values below are
-# the defaults. Change them on the live map with
+# the defaults (lib/src/feature_config.dart). Change them on the live map with
 # UnifiedMapController.setIwayOptions.
 iway:
   route:
-    highlight: true          # dim the map away from the route
+    highlight: false         # dim the map away from the route
     highlightRadius: 6       # metres around the route that stay clear
     highlightDim: 0.5        # 0..1, how strongly the rest is covered
     highlightColor: "#FFFFFF"  # with this: white fades, black darkens
     highlightHidesMarkers: true  # no markers or room names out there
-    preview: true            # the camera moves along a new route once
-    dots: true               # white dots along the route
+    preview: false           # the camera moves along a new route once
+    dots: false              # white dots along the route
     dotSpeed: 1.1            # 0 = still
     dotColor: "#FFFFFF"
-    color: "#1688FF"
-    # width: 8               # pixels; leave out for the SDK's own width
-    edgeColor: "#0B1B3A"
-    edgeWidth: 1.5           # 0 = no edge
-    hideBehindWalls: true
+    color: "#448AFF"
+    width: 8                 # pixels
+    edgeColor: "#FFFFFF"
+    edgeWidth: 3             # 0 = no edge
+    hideBehindWalls: false   # walls in front of the route hide it in 3D
   lifts:
-    combine: true            # nearby lifts as one icon with a count
+    combine: false           # nearby lifts as one icon with a count
     combineRadius: 10        # metres
     badgeColor: "#30577D"
-    showNames: false         # a lift's name before it is selected
+    showNames: true          # a lift's name before it is selected
   sections:
-    tint: true               # section colour on its floor and rooms, zoomed in
+    tint: false              # section colour on its floor and rooms, zoomed in
     floorLightness: 0.7      # 0..1, 1 = white
     roomDarkness: 0.15       # 0..1, 1 = black
-  signs:
-    turns: true
-    start: true              # "You are here"
-    destination: true        # false = the destination pin
-    floorChanges: true       # lift / stairs / escalator
+  signs:                     # off: MapLibre's turn arrows and callouts
+    turns: false
+    start: false             # "You are here"
+    destination: false       # false = the destination pin
+    floorChanges: false      # lift / stairs / escalator
     minTurnAngle: 35         # degrees
     minZoom: 18              # turn and floor-change signs are hidden below it
     boardColor: "#0B3FA8"
