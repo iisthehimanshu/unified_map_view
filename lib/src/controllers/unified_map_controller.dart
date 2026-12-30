@@ -1134,6 +1134,7 @@ class UnifiedMapController extends ChangeNotifier {
   String? getFloorName(int floor, String bid) => _annotationController.getFloorName(floor, bid);
 
   Future<void> changeBuildingFloor({required String buildingID, required int floor}) async {
+    stopPathPreview(byTouch: true);
     await _annotationController.changeBuildingFloor(buildingID, floor);
     // With a path drawn, the floor dial lists floors from every building on the
     // route, so the tapped floor may not even exist in [buildingID]. Switch the
@@ -1151,6 +1152,7 @@ class UnifiedMapController extends ChangeNotifier {
   /// focused. Buildings without content on [floor] fall back to their
   /// highest-floor `Boundary` outline. Does not re-render the campus.
   Future<void> changeAllBuildingsFloor({required int floor}) async {
+    stopPathPreview(byTouch: true);
     await _annotationController.changeAllBuildingsFloor(floor);
     await _annotationController.annotatePath(floor);
     notifyListeners();
@@ -1249,14 +1251,19 @@ class UnifiedMapController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Moves the camera along the drawn path, from start to end, then shows all
-  /// of it. Any other camera call, a touch on the map or clearing the path ends
-  /// it. Completes when it is over; does nothing on providers without it, or
-  /// with [IwayRouteStyle.preview] off.
+  /// Moves the camera along the path, from start to end and floor by floor,
+  /// then shows all of it on the first floor. Any other camera call, a touch
+  /// on the map, a floor change or clearing the path ends it. Completes when it
+  /// is over; does nothing on providers without it, or with
+  /// [IwayRouteStyle.preview] off.
   Future<void> previewPath() async {
     if (_currentMapController == null) return;
     final arrived = await currentProviderImplementation.previewPath(
-        _currentMapController, _annotationController.drawnPath);
+        _currentMapController, _annotationController.pathLegs,
+        showFloor: (floor) async {
+      await _annotationController.showPathFloor(floor);
+      notifyListeners();
+    });
     if (arrived) await fitPathInScreen();
   }
 

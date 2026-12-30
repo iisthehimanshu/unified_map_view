@@ -19,6 +19,7 @@ import '../utils/UnifiedMarkerCreator.dart';
 import '../utils/landmark_look.dart';
 import '../utils/marker_dot.dart';
 import '../utils/geoJson/geoJsonUtils.dart';
+import '../utils/ground_polygons.dart';
 import '../utils/marker_grouping.dart';
 import '../utils/renderingUtilities.dart';
 import '../utils/route_overlay.dart';
@@ -181,6 +182,9 @@ class IwayMapProvider extends BaseMapProvider {
   final String _polygonSourceId = 'polygons-source';
   final String _normalPolygonLayerId = 'normal-polygons-layer';
   final String _patternPolygonLayerId = 'pattern-polygons-layer';
+
+  /// The ground of a wide venue, painted flat (see [GroundPolygons]).
+  final String _groundPolygonLayerId = 'ground-polygons-layer';
   final String _selectedPlainPolygonLayerId = 'selected-plain-polygon-layer';
   final String _selectedExtrudedPolygonLayerId = 'selected-extruded-polygon-layer';
   final String _patchBelowPolygonLayerId = 'patch-below-polygon-layer';
@@ -304,6 +308,7 @@ class IwayMapProvider extends BaseMapProvider {
     // _subSectionPolygonLayerId: MapLayer.subSections,
     // _patchBelowPolygonLayerId: MapLayer.venueBoundary,
     // _patchAbovePolygonLayerId: MapLayer.venueBoundary,
+    _groundPolygonLayerId: MapLayer.extrusions,
     _extrudedPolygonLayerId: MapLayer.extrusions,
     _extrudedSectionPolygonLayerId: MapLayer.extrusions,
     _extrudedInSectionPolygonLayerId: MapLayer.extrusions,
@@ -1184,7 +1189,7 @@ class IwayMapProvider extends BaseMapProvider {
               builder: (_, at, __) => at == null
                   ? const SizedBox.shrink()
                   : CustomPaint(
-                      painter: SourceMarkerPainter(at, _sourceMarkerRadius)),
+                      painter: SourceMarkerPainter(at, _previewSourceRadius)),
             ),
           ),
         ),
@@ -1307,6 +1312,9 @@ class IwayMapProvider extends BaseMapProvider {
   /// none runs, and the marker is at the start of the route.
   final ValueNotifier<Offset?> _previewSourceAt = ValueNotifier(null);
 
+  /// Its radius there: the marker itself is only on the route's first floor.
+  double _previewSourceRadius = 0;
+
   bool _isSourceMarker(GeoJsonMarker marker) =>
       marker.assetPath == LandmarkAssetType.source.assetPath;
 
@@ -1324,11 +1332,21 @@ class IwayMapProvider extends BaseMapProvider {
           scheduleSettleRepushes: false);
 
   @override
-  Future<bool> previewPath(dynamic controller, List<MapLocation> points) async {
+  Future<bool> previewPath(dynamic controller, List<RouteLeg> legs,
+      {required Future<void> Function(int floor) showFloor}) async {
     if (controller is! IwayMapController || !previewsRoute) return false;
     stopPathPreview();
-    final preview = RoutePreview(points);
-    if (preview.length < 5) return false;
+    final previews = [
+      for (final leg in legs)
+        (
+          floor: leg.floor,
+          way: RoutePreview(leg.points, speed: _routeStyle.previewSpeed ?? 2.5)
+        ),
+    ];
+    if (previews.fold(0.0, (sum, p) => sum + p.way.length) < 5) return false;
+    // A floor the route only passes through in the lift; the last one shows
+    // even when the destination is right there.
+    previews.removeWhere((p) => p.way.length < 1 && p != previews.last);
     final run = _previewRun;
     final set3D = _previewSet3D = !_config.immersive;
     final end = _previewEnd = Completer<void>();
@@ -1339,13 +1357,13 @@ class IwayMapProvider extends BaseMapProvider {
       return run == _previewRun;
     }
 
-    // The map's zoom counts the screen's own pixels: a denser screen needs more.
-    final zoom = preview.zoom + _zoomShift;
-    CameraUpdate cameraAt(double t) {
-      final pose = preview.poseAt(t);
+    CameraUpdate cameraAt(RoutePreview way, double t) {
+      final pose = way.poseAt(t);
       return CameraUpdate.newCameraPosition(CameraPosition(
         target: LatLng(pose.location.latitude, pose.location.longitude),
-        zoom: zoom,
+        // The map's zoom counts the screen's own pixels: a denser screen needs
+        // more.
+        zoom: way.zoom + _zoomShift,
         bearing: pose.bearing,
         tilt: _iwayOptions.tilt3D ?? 45,
       ));
@@ -1356,46 +1374,59 @@ class IwayMapProvider extends BaseMapProvider {
       if (run != _previewRun) return false;
       if (set3D) await set3DViewEnabled(controller, isEnabled: true);
       if (run != _previewRun) return false;
-      const approach = Duration(milliseconds: 1200);
-      await controller.animateCamera(cameraAt(0), duration: approach);
-      if (!await goesOnAfter(approach)) return false;
-
-      // Before it sets off, as each of these makes the map rebuild its layers.
-      // The zoom stays the same on the way, and with it the signs that fit.
-      await _refreshCornerVisibility(controller);
-      if (run != _previewRun) return false;
-      if (_symbols.any(_isSourceMarker)) {
-        final start = preview.poseAt(0).location;
-        final at = await controller
-            .toScreenLocation(LatLng(start.latitude, start.longitude));
+      for (final (:floor, :way) in previews) {
+        await showFloor(floor);
         if (run != _previewRun) return false;
-        if (at.x.isFinite && at.y.isFinite) {
-          _previewSourceAt.value = Offset(at.x.toDouble(), at.y.toDouble());
-          await _refreshSourceMarker(controller);
-          if (run != _previewRun) return false;
-        }
-      }
+        const approach = Duration(milliseconds: 1200);
+        await controller.animateCamera(cameraAt(way, 0), duration: approach);
+        if (!await goesOnAfter(approach)) return false;
 
-      final total = preview.duration.inMicroseconds;
-      var sending = 0;
-      _previewTicker = Ticker((elapsed) {
-        // The map is behind: leave this position out.
-        if (sending > 2) return;
-        sending++;
-        controller
-            .moveCamera(cameraAt(elapsed.inMicroseconds / total))
-            .catchError((_) => null)
-            .whenComplete(() => sending--);
-      })
-        ..start();
-      if (!await goesOnAfter(preview.duration + const Duration(milliseconds: 600))) {
-        return false;
+        // Before it sets off, as each of these makes the map rebuild its
+        // layers. The zoom stays the same on the way, and with it the signs
+        // that fit.
+        await _refreshCornerVisibility(controller);
+        if (run != _previewRun) return false;
+        // The marker keeps its place on the screen from one floor to the next.
+        if (_previewSourceAt.value == null && _symbols.any(_isSourceMarker)) {
+          final start = way.poseAt(0).location;
+          final at = await controller
+              .toScreenLocation(LatLng(start.latitude, start.longitude));
+          if (run != _previewRun) return false;
+          if (at.x.isFinite && at.y.isFinite) {
+            _previewSourceRadius = _sourceMarkerRadius;
+            _previewSourceAt.value = Offset(at.x.toDouble(), at.y.toDouble());
+            await _refreshSourceMarker(controller);
+            if (run != _previewRun) return false;
+          }
+        }
+
+        final total = max(1, way.duration.inMicroseconds);
+        var sending = 0;
+        _previewTicker = Ticker((elapsed) {
+          // The map is behind: leave this position out.
+          if (sending > 2) return;
+          sending++;
+          controller
+              .moveCamera(cameraAt(way, elapsed.inMicroseconds / total))
+              .catchError((_) => null)
+              .whenComplete(() => sending--);
+        })
+          ..start();
+        if (!await goesOnAfter(way.duration + const Duration(milliseconds: 600))) {
+          return false;
+        }
+        _previewTicker?.dispose();
+        _previewTicker = null;
       }
       _endPreview();
       if (set3D) {
         await set3DViewEnabled(controller, isEnabled: false);
         // The next camera move would stop the map halfway to flat.
         await Future.delayed(const Duration(milliseconds: 450));
+      }
+      // Back to where the route starts.
+      if (run + 1 == _previewRun && previews.last.floor != previews.first.floor) {
+        await showFloor(previews.first.floor);
       }
       return run + 1 == _previewRun;
     } catch (e) {
@@ -3625,6 +3656,8 @@ class IwayMapProvider extends BaseMapProvider {
             p.points.length >= 3)
         .toList();
     final outerWalls = _outerWallsFor(boundaryPolygons);
+    final paintsGround =
+        GroundPolygons.appliesTo(_polygons.map((p) => p.points));
     bool underSection(GeoJsonPolygon room) {
       // Outer walls stay visible while the section patches are drawn, so the
       // walls enclosing the venue still read on top of the coloured patch.
@@ -3766,6 +3799,8 @@ class IwayMapProvider extends BaseMapProvider {
           // flattens the extrusions instead of rebuilding them without heights.
           if (baseHeight != null) 'base_height': baseHeight,
           if (height != null) 'height': height,
+          if (paintsGround && !pattern && GroundPolygons.isGround(height, baseHeight))
+            'ground': true,
           'hasPattern':pattern,
           'pattern':GeoJsonUtils.buildPatternKey(name:polygon.properties?['pattern'],size:polygon.properties?['patternSize'] ,gap: polygon.properties?['patternSpacing'],rotation:polygon.properties?['patternRotation'] ,color: polygon.properties?['patternColor']),
         }
@@ -3782,6 +3817,19 @@ class IwayMapProvider extends BaseMapProvider {
     features
       ..removeWhere(isCampusBoundary)
       ..insertAll(0, campusBoundaries);
+
+    // The ground is painted in this order too: the higher ones last.
+    bool isGround(Map f) => (f['properties'] as Map)['ground'] == true;
+    double heightOf(Map f) => (f['properties'] as Map)['height'] as double;
+    final ground = features.where(isGround).toList();
+    if (ground.isNotEmpty) {
+      final heights = ground.map(heightOf).toSet().toList()..sort();
+      features
+        ..removeWhere(isGround)
+        ..addAll([
+          for (final h in heights) ...ground.where((f) => heightOf(f) == h),
+        ]);
+    }
 
     await controller.setGeoJsonSource(
       _polygonSourceId,
@@ -7687,6 +7735,7 @@ class IwayMapProvider extends BaseMapProvider {
       filter: [
         "all",
         ['has', 'height'],
+        ["!", ["to-boolean", ["get", "ground"]]],
         ["!", ["to-boolean", ["get", "hasPattern"]]],
         ...switch (blocks) {
           _RoomBlocks.open => [
@@ -7929,6 +7978,22 @@ class IwayMapProvider extends BaseMapProvider {
         belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
       );
 
+      // GROUND — over the tint, under the rooms, where its blocks would stand.
+      await controller.addFillLayer(
+        _polygonSourceId,
+        _groundPolygonLayerId,
+        _layerProps(_groundPolygonLayerId, (op) => FillLayerProperties(
+          visibility: _visibility(_groundPolygonLayerId),
+          fillColor: _venueColor(const ["get", "fillColor"]),
+          // By the zoom alone, so that zooming does not build it again.
+          fillOpacity: _blockOpacity(op, _RoomBlocks.open),
+        )),
+        filter: ["to-boolean", ["get", "ground"]],
+        // Taps find these polygons by their shapes (_hitTestPolygons).
+        enableInteraction: false,
+        belowLayerId: await _webSafeBelowLayerId(controller, _normalPolygonLayerId),
+      );
+
       /// 8️⃣ PATCH ABOVE the campus, then above each building, both directly
       /// under the polylines: the building patches draw on top while the two
       /// cross-fade.
@@ -8049,6 +8114,7 @@ class IwayMapProvider extends BaseMapProvider {
       _subSectionPolygonLayerId,
       _normalPolygonLayerId,
       _patternPolygonLayerId,
+      _groundPolygonLayerId,
       _patchBelowPolygonLayerId,
       _selectedPlainPolygonLayerId,
       _extrudedPolygonLayerId,

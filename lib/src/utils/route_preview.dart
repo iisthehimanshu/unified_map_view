@@ -2,9 +2,51 @@ import 'dart:math';
 
 import '../models/map_location.dart';
 
+/// A part of a route that stays on one floor, in walking order.
+class RouteLeg {
+  const RouteLeg(this.floor, this.points);
+
+  final int floor;
+  final List<MapLocation> points;
+}
+
+/// The parts of a route in walking order, those that follow each other on one
+/// floor joined.
+///
+/// Some routes are built from the destination back: [parts] is turned around
+/// when that makes its parts meet, as they do at a lift or a door.
+List<RouteLeg> routeLegs(List<RouteLeg> parts) {
+  final all = [for (final p in parts) if (p.points.isNotEmpty) p];
+  double gaps(List<RouteLeg> legs) {
+    var sum = 0.0;
+    for (var i = 1; i < legs.length; i++) {
+      sum += _metres(legs[i - 1].points.last, legs[i].points.first);
+    }
+    return sum;
+  }
+
+  final reversed = all.reversed.toList();
+  final legs = <RouteLeg>[];
+  for (final part in gaps(reversed) < gaps(all) ? reversed : all) {
+    if (legs.isNotEmpty && legs.last.floor == part.floor) {
+      legs.last.points.addAll(part.points);
+    } else {
+      legs.add(RouteLeg(part.floor, List.of(part.points)));
+    }
+  }
+  return legs;
+}
+
+double _metres(MapLocation a, MapLocation b) {
+  final x = (b.longitude - a.longitude) * cos(a.latitude * pi / 180);
+  final y = b.latitude - a.latitude;
+  return sqrt(x * x + y * y) * RoutePreview._mPerDegLat;
+}
+
 /// The camera's way along a route, for a preview of it.
 class RoutePreview {
-  RoutePreview(List<MapLocation> points) {
+  /// [speed] is in metres per second.
+  RoutePreview(List<MapLocation> points, {this.speed = 2.5}) {
     if (points.isEmpty) return;
     _origin = points.first;
     _mPerDegLng = _mPerDegLat * cos(_origin.latitude * pi / 180);
@@ -21,6 +63,13 @@ class RoutePreview {
   }
 
   static const _mPerDegLat = 111320.0;
+
+  /// How fast it goes once it is under way.
+  final double speed;
+
+  /// Seconds it takes to get going, and again to stop.
+  double get _rampSeconds => min(1.0, length / speed);
+
   late final MapLocation _origin;
   late final double _mPerDegLng;
 
@@ -32,16 +81,14 @@ class RoutePreview {
   /// The route's length in metres.
   double get length => _at.isEmpty ? 0 : _at.last;
 
-  /// 5 to 8 seconds, by the route's length.
-  Duration get duration =>
-      Duration(milliseconds: (length / 12 * 1000).clamp(5000, 8000).round());
+  /// The time the route takes at [speed].
+  Duration get duration => Duration(
+      milliseconds: ((length / speed + _rampSeconds) * 1000).round());
 
-  /// Close by, and further out for a long route, which passes faster. For a
-  /// screen of one pixel a point.
-  double get zoom {
-    final metersPerSecond = length * 1000 / duration.inMilliseconds;
-    return (20.3 - log(max(1, metersPerSecond / 12)) / ln2).clamp(18.0, 20.3);
-  }
+  /// Close by, and further out when it passes fast. For a screen of one pixel
+  /// a point.
+  double get zoom =>
+      (20.3 - log(max(1, speed / 12)) / ln2).clamp(18.0, 20.3);
 
   /// Where the camera is and looks when [t] (0 to 1) of the time has passed:
   /// it starts and stops gently and takes the corners in a curve.
@@ -74,13 +121,14 @@ class RoutePreview {
   /// The last bearing, kept where the route turns back on itself.
   double _bearing = 0;
 
-  /// Even speed, but for the first and last 15% of the time.
-  static double _eased(double t) {
-    const ramp = 0.15;
-    const speed = 1 / (1 - ramp);
-    if (t < ramp) return speed * t * t / (2 * ramp);
-    if (t > 1 - ramp) return 1 - speed * (1 - t) * (1 - t) / (2 * ramp);
-    return speed * (t - ramp / 2);
+  /// Even speed, but for [_rampSeconds] at either end.
+  double _eased(double t) {
+    if (length == 0) return t;
+    final ramp = _rampSeconds / (length / speed + _rampSeconds);
+    final even = 1 / (1 - ramp);
+    if (t < ramp) return even * t * t / (2 * ramp);
+    if (t > 1 - ramp) return 1 - even * (1 - t) * (1 - t) / (2 * ramp);
+    return even * (t - ramp / 2);
   }
 
   Point<double> _pointAt(double metres) {

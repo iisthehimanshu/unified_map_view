@@ -39,12 +39,41 @@ void main() {
     }
   });
 
-  test('takes 5 to 8 seconds, further out on a long route', () {
-    final short = RoutePreview([at(0, 0), at(20, 0)]);
-    final long = RoutePreview([at(0, 0), at(600, 0)]);
-    expect(short.duration, const Duration(seconds: 5));
-    expect(long.duration, const Duration(seconds: 8));
-    expect(long.zoom, lessThan(short.zoom));
+  test('goes at its speed, however long the route is', () {
+    for (final metres in [20.0, 600.0]) {
+      final preview = RoutePreview([at(0, 0), at(metres, 0)], speed: 2);
+      final seconds = preview.duration.inMilliseconds / 1000;
+      expect(seconds, closeTo(metres / 2 + 1, 0.01));
+      final a = preview.poseAt(0.5).location;
+      final b = preview.poseAt(0.5 + 1 / seconds).location;
+      expect(apart(a, b), closeTo(2, 0.02));
+    }
+    // Too short to reach the speed.
+    expect(RoutePreview([at(0, 0), at(1, 0)], speed: 2).duration,
+        const Duration(seconds: 1));
+  });
+
+  test('a route over two floors is walked floor by floor, either way built', () {
+    final below = RouteLeg(0, [at(0, 0), at(0, 40)]);
+    final above = RouteLeg(2, [at(0, 40.5), at(30, 40)]);
+    for (final parts in [[below, above], [above, below]]) {
+      final legs = routeLegs(parts);
+      expect([for (final l in legs) l.floor], [0, 2]);
+      expect(legs.first.points.first, below.points.first);
+      expect(legs.last.points.last, above.points.last);
+    }
+  });
+
+  test('parts that follow on the same floor are one leg', () {
+    final legs = routeLegs([
+      RouteLeg(1, [at(0, 0), at(0, 20)]),
+      RouteLeg(0, [at(0, 20), at(20, 20)]),
+      RouteLeg(0, [at(21, 20), at(40, 20)]),
+      RouteLeg(1, [at(40, 20), at(40, 0)]),
+    ]);
+    expect([for (final l in legs) l.floor], [1, 0, 1]);
+    expect(legs[1].points, hasLength(4));
+    expect(routeLegs([]), isEmpty);
   });
 
   test('a route without a length has nothing to follow', () {

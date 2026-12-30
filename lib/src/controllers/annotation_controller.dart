@@ -17,6 +17,7 @@ import '../markerStyles/marker_styles.dart';
 import '../config.dart';
 import '../models/Cell.dart';
 import '../utils/geoJson/predefined_markers.dart';
+import '../utils/route_preview.dart';
 
 class AnnotationController{
   final UnifiedMapController _unifiedMapController;
@@ -946,8 +947,28 @@ class AnnotationController{
     return points;
   }
 
-  /// The path on the drawn floor, in walking order.
-  List<MapLocation> get drawnPath => List.of(_pathPoints);
+  /// The whole path in walking order, one leg for each floor it is on.
+  List<RouteLeg> get pathLegs => routeLegs([
+        for (final segment in _pathSegmentsInOrder)
+          RouteLeg(segment.first.floor, [
+            for (final cell in segment)
+              MapLocation(latitude: cell.lat, longitude: cell.lng),
+          ]),
+      ]);
+
+  /// Shows [floor] in the buildings the path passes through on it, and the
+  /// path there. The camera stays where it is.
+  Future<void> showPathFloor(int floor) async {
+    final buildings = buildingsWithPathOnFloor(floor);
+    if (_lastSourceFloor == floor &&
+        buildings.every((bid) => selectedFloor[bid] == floor)) return;
+    for (final bid in buildings) {
+      await changeBuildingFloor(bid, floor);
+    }
+    // Something else changed the floor meanwhile, and draws the path itself.
+    if (buildings.any((bid) => selectedFloor[bid] != floor)) return;
+    await annotatePath(floor, fitCamera: false);
+  }
 
   Future<void> fitPathInScreen() async {
     await _unifiedMapController.fitBoundsToGeoJson(

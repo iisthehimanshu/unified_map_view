@@ -45,7 +45,8 @@ iway:
     highlightDim: 0.5        # 0..1, how strongly the rest is covered
     highlightColor: "#FFFFFF"  # with this: white fades, black darkens
     highlightHidesMarkers: true  # no markers or room names out there
-    preview: false           # the camera moves along a new route once
+    preview: false           # a Replay button: the camera moves along the route
+    previewSpeed: 2.5        # metres per second
     dots: false              # white dots along the route
     dotSpeed: 1.1            # 0 = still
     dotColor: "#FFFFFF"

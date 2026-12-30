@@ -9,6 +9,7 @@ import '../models/map_location.dart';
 import '../models/geojson_models.dart';
 import '../utils/LandmarkAssetType.dart';
 import '../models/marker_type_info.dart';
+import '../utils/route_preview.dart';
 
 /// Abstract base class for all map providers
 /// Implement this class to add a new map provider
@@ -132,10 +133,13 @@ abstract class BaseMapProvider {
   /// Animate camera to location
   Future<void> animateCamera(dynamic controller, MapLocation location, double zoom, {double? bearing, double? tilt, Duration? duration});
 
-  /// Moves the camera along [points], the drawn route, from start to end.
+  /// Moves the camera along [legs], the route's parts in walking order, from
+  /// start to end. [showFloor] puts a floor and the route on it on the map.
   /// Completes with whether it got there: false when it was stopped, or for
   /// providers without a preview, which inherit this no-op.
-  Future<bool> previewPath(dynamic controller, List<MapLocation> points) async => false;
+  Future<bool> previewPath(dynamic controller, List<RouteLeg> legs,
+          {required Future<void> Function(int floor) showFloor}) async =>
+      false;
 
   /// Ends [previewPath] where it is. [byTouch]: the user took the map, so it
   /// also stays in 3D instead of going back to how it was.
