@@ -97,6 +97,8 @@ class MaplibreMapProvider extends BaseMapProvider {
 
   SelectedLocation? selectedLocation;
 
+  bool get _isCategoryMode => _categoryMarkerIds != null;
+
   final String _clusterSourceId = 'markers-source';
   Set<String>? _categoryMarkerIds;
   EdgeInsets _contentInsets = EdgeInsets.zero;
@@ -568,8 +570,19 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// The host can subtract but never add: passing `internalVisible: false` (the
   /// 2D/3D rules) hides the layer no matter what the policy says, because those
   /// rules exist to stop the renderer drawing something incoherent.
+  // Category views keep landmark markers visible at wider camera bounds.
+  // Building and campus patches would otherwise cover the venue at those zooms.
+  bool _isCategorySuppressedPatch(String layerId) =>
+      _categoryMarkerIds != null &&
+      (layerId == _patchAbovePolygonLayerId ||
+          layerId == _patchAboveCampusPolygonLayerId ||
+          layerId == _patchAboveMarkerLayerId ||
+          layerId == _patchAboveCampusMarkerLayerId);
+
   String _visibility(String layerId, {bool internalVisible = true}) =>
-      (_stateForLayer(layerId).visible == false || !internalVisible)
+      (_stateForLayer(layerId).visible == false ||
+              !internalVisible ||
+              _isCategorySuppressedPatch(layerId))
           ? "none"
           : "visible";
 
@@ -1689,6 +1702,8 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// [buildingPatchZoom] (the building patches replace it). Both are the
   /// outgoing side of their edge, so they take [_kOutgoingFadeSpan].
   double _markerShownAt(bool underSection, double zoom) {
+    if (_isCategoryMode) return 1.0;
+
     final t = _zoomTiers;
     return _shownFrom(underSection ? t.section : t.building, zoom,
         span: _kOutgoingFadeSpan);
@@ -1774,6 +1789,11 @@ class MaplibreMapProvider extends BaseMapProvider {
   /// the mixed layers drop their sectioned markers by filter
   /// ([_syncSectionedMarkerFilter]).
   Object? _markerOpacity(_OpacityResolver op, {bool underSection = false}) {
+
+    if (_isCategoryMode) {
+      return op(1.0);
+    }
+
     final t = _zoomTiers;
     final edge = underSection ? t.section : t.building;
     final full = op(1.0);
@@ -1810,7 +1830,7 @@ class MaplibreMapProvider extends BaseMapProvider {
   Future<void> _syncSectionedMarkerFilter(
       MapLibreMapController controller, double? zoom) async {
     if (zoom == null) return;
-    final hide = _markerShownAt(true, zoom) < 0.5;
+    final hide = !_isCategoryMode && _markerShownAt(true, zoom) < 0.5;
     if (hide == _sectionedMarkersFiltered) return;
     _sectionedMarkersFiltered = hide;
     for (final e in _mixedMarkerBaseFilters.entries.toList()) {
@@ -3240,6 +3260,17 @@ class MaplibreMapProvider extends BaseMapProvider {
       }
     }
     if (controller is MapLibreMapController) {
+      await _applyLayerPolicy(controller, force: true, only: [
+        "$_normalIconMarkerLayerId-withSectionId",
+        "$_normalIconMarkerLayerId-withoutSectionId",
+        _customRenderingMarkerLayerId,
+        _fixedMarkerLayerId,
+        _selectedMarkerLayerId,
+        _patchAbovePolygonLayerId,
+        _patchAboveCampusPolygonLayerId,
+        _patchAboveMarkerLayerId,
+        _patchAboveCampusMarkerLayerId,
+      ]);
       await setGeoJsonSource(controller, _symbols, _clusterSourceId,
           scheduleSettleRepushes: false);
     }
@@ -5931,7 +5962,7 @@ class MaplibreMapProvider extends BaseMapProvider {
           ["literal", [0, 1.2 * _kNativeMarkerScale]]
         ],
         textAllowOverlap: false,
-        iconAllowOverlap: false,
+        iconAllowOverlap: _categoryMarkerIds != null,
         // Icon-led placement. Both of these default to false, and that default
         // is what produced the reported bug: an icon that loses its quad — an
         // image not in the style at that moment, or a placement the icon loses
@@ -6204,7 +6235,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         // [_customRenderingIconSize].
         iconSize: _customRenderingIconSize,
         iconAnchor: ["get", "iconAnchor"],
-        iconAllowOverlap: false,
+        iconAllowOverlap: _categoryMarkerIds != null,
         iconOpacity: iconOpacity,
       );
 
@@ -6249,7 +6280,7 @@ class MaplibreMapProvider extends BaseMapProvider {
         iconOpacity: iconOpacity,
         iconRotate: ["get", "bearing"],
         iconRotationAlignment: "map",
-        iconAllowOverlap: false,
+        iconAllowOverlap: _categoryMarkerIds != null,
       );
 
   Future<void> enableMarkerLayers(dynamic controller) async  {
@@ -6780,7 +6811,7 @@ class MaplibreMapProvider extends BaseMapProvider {
             ["literal", [0, 0]],
           ],
           iconAllowOverlap: true,
-          textAllowOverlap: true,
+          textAllowOverlap: _categoryMarkerIds == null,
           // Both the (enlarged) selected icon and its label are added to the
           // collision index, and this layer is placed first (lowest sort key
           // above), so a neighbouring marker's icon or label that would overlap
