@@ -37,6 +37,27 @@ void main() {
     }
   });
 
+  // A point [x] metres east and [y] north of the corner.
+  MapLocation p(double x, double y) =>
+      MapLocation(latitude: y / 111320, longitude: x / 111320);
+
+  test('an arrow longer than the piece at its bend follows the route', () {
+    // North, a slight bend 1 m before the corner, then west.
+    final route = [p(0.2, -11), p(0.2, -1), p(0, 0), p(-10, 0)];
+    final tail = TurnArrows.reach(route, 2, -1, 4);
+    expect(tail.longitude * 111320, closeTo(0.2, 0.01));
+    expect(tail.latitude * 111320, closeTo(-3.98, 0.01));
+    final head = TurnArrows.reach(route, 2, 1, 4);
+    expect(head.longitude * 111320, closeTo(-4, 0.01));
+  });
+
+  test('an arrow is not aimed past the next turn or the end of the route', () {
+    final route = [p(-5, -2), p(0, -2), p(0, 0), p(-3, 0)];
+    expect(TurnArrows.reach(route, 2, -1, 4).latitude * 111320, closeTo(-2, 0.01));
+    expect(TurnArrows.reach(route, 2, -1, 4).longitude, closeTo(0, 1e-9));
+    expect(TurnArrows.reach(route, 2, 1, 4).longitude * 111320, closeTo(-3, 0.01));
+  });
+
   test('nothing is drawn below the MapLibre cutoff', () {
     expect(visible([0, 1000], zoom: 18.9), isEmpty);
     expect(visible([0, 1000], zoom: 19), hasLength(2));

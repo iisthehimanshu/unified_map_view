@@ -549,7 +549,7 @@ class UnifiedMapController extends ChangeNotifier {
   /// controller.setIwayOptions(const IwayOptions(
   ///   lifts: IwayLiftStyle(combine: false),
   ///   sections: IwaySectionStyle(tint: false),
-  ///   signs: IwaySignStyle(turns: false, start: false),
+  ///   signs: IwaySignStyle(show: false),
   /// ));
   /// ```
   Future<void> setIwayOptions(IwayOptions options) async {
@@ -573,7 +573,6 @@ class UnifiedMapController extends ChangeNotifier {
     double? highlightRadius,
     double? highlightDim,
     String? highlightColor,
-    bool? preview,
     bool? dots,
     double? dotSpeed,
     String? dotColor,
@@ -589,7 +588,6 @@ class UnifiedMapController extends ChangeNotifier {
           highlightRadius: highlightRadius,
           highlightDim: highlightDim,
           highlightColor: highlightColor,
-          preview: preview,
           dots: dots,
           dotSpeed: dotSpeed,
           dotColor: dotColor,
@@ -1255,7 +1253,7 @@ class UnifiedMapController extends ChangeNotifier {
   /// then shows all of it on the first floor. Any other camera call, a touch
   /// on the map, a floor change or clearing the path ends it. Completes when it
   /// is over; does nothing on providers without it, or with
-  /// [IwayRouteStyle.preview] off.
+  /// [IwayPreviewStyle.show] off.
   Future<void> previewPath() async {
     if (_currentMapController == null) return;
     final arrived = await currentProviderImplementation.previewPath(

@@ -40,6 +40,48 @@ class TurnArrows {
         _zoom1 + shift, _size1,
       ];
 
+  /// How far the big arrow reaches from its bend along the route, in metres at
+  /// MapLibre zoom [zoom]; [imagePx] is its image's size in logical pixels.
+  static double armMeters(
+          {required double zoom, required double latitude, required double imagePx}) =>
+      imagePx * _visibleSpan / 2 * iconSize(zoom) *
+      40075016.686 * cos(latitude * pi / 180) / (512 * pow(2, zoom));
+
+  /// The point of the route [points] that is [metres] from the one at [index],
+  /// walking forward ([step] 1) or back (-1), and no further than the route's
+  /// end or its next turn. An arrow aimed there lies on the route also where
+  /// that bends slightly within the arrow's length.
+  static MapLocation reach(
+      List<MapLocation> points, int index, int step, double metres) {
+    final metresPerLng = 111320 * cos(points[index].latitude * pi / 180);
+    var left = metres;
+    double? heading;
+    var i = index;
+    while (i + step >= 0 && i + step < points.length) {
+      final a = points[i], b = points[i + step];
+      final x = (b.longitude - a.longitude) * metresPerLng;
+      final y = (b.latitude - a.latitude) * 111320;
+      final length = sqrt(x * x + y * y);
+      if (length > 0) {
+        final next = atan2(x, y) * 180 / pi;
+        if (heading != null &&
+            ((next - heading + 540) % 360 - 180).abs() > minTurnAngle) {
+          break;
+        }
+        heading = next;
+        if (length >= left) {
+          final t = left / length;
+          return MapLocation(
+              latitude: a.latitude + (b.latitude - a.latitude) * t,
+              longitude: a.longitude + (b.longitude - a.longitude) * t);
+        }
+        left -= length;
+      }
+      i += step;
+    }
+    return points[i];
+  }
+
   /// Which of the turns at [points] are drawn at MapLibre zoom [zoom], in the
   /// order given, the most important first: one too close to an earlier one is
   /// left out. For each, by its index, whether its arrow fits: [segmentMeters]

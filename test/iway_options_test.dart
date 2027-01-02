@@ -59,7 +59,8 @@ iway:
   route: {color: "#112233", width: 9, hideBehindWalls: false}
   lifts: {combine: false, combineRadius: 4, badgeColor: "#abcdef"}
   sections: {tint: false, floorLightness: 2}
-  signs: {turns: false, minTurnAngle: 50, boardColor: blue}
+  preview: {show: false, speed: 100}
+  signs: {show: false, minTurnAngle: 50, boardColor: blue}
 ''');
     final iway = config.iway!;
     expect(iway.route!.color, '#112233');
@@ -70,7 +71,9 @@ iway:
     expect(iway.lifts!.badgeColor, '#abcdef');
     expect(iway.sections!.tint, isFalse);
     expect(iway.sections!.floorLightness, 1.0);
-    expect(iway.signs!.turns, isFalse);
+    expect(iway.preview!.show, isFalse);
+    expect(iway.preview!.speed, 50);
+    expect(iway.signs!.show, isFalse);
     expect(iway.signs!.minTurnAngle, 50);
     // Not a #rrggbb colour: reported, and the default stands.
     expect(iway.signs!.boardColor, isNull);
@@ -88,16 +91,14 @@ iway:
     expect(file.route!.edgeColor, code.route!.edgeColor);
     expect(file.route!.edgeWidth, code.route!.edgeWidth);
     expect(file.route!.highlight, code.route!.highlight);
-    expect(file.route!.preview, code.route!.preview);
+    expect(file.preview!.show, code.preview!.show);
+    expect(file.preview!.speed, code.preview!.speed);
     expect(file.route!.dots, code.route!.dots);
     expect(file.route!.hideBehindWalls, code.route!.hideBehindWalls);
     expect(file.lifts!.combine, code.lifts!.combine);
     expect(file.lifts!.showNames, code.lifts!.showNames);
     expect(file.sections!.tint, code.sections!.tint);
-    expect(file.signs!.turns, code.signs!.turns);
-    expect(file.signs!.start, code.signs!.start);
-    expect(file.signs!.destination, code.signs!.destination);
-    expect(file.signs!.floorChanges, code.signs!.floorChanges);
+    expect(file.signs!.show, code.signs!.show);
     expect(file.lifts!.combineRadius, code.lifts!.combineRadius);
     expect(file.sections!.floorLightness, code.sections!.floorLightness);
     expect(file.sections!.roomDarkness, code.sections!.roomDarkness);
@@ -105,19 +106,22 @@ iway:
     expect(file.signs!.destinationColor, code.signs!.destinationColor);
   });
 
-  test('lifts, sections and signs merge field by field', () {
+  test('preview, lifts, sections and signs merge field by field', () {
     const base = FeatureConfig.iway;
     final changed = base.merge(const IwayOptions(
       lifts: IwayLiftStyle(combine: true),
       sections: IwaySectionStyle(roomDarkness: 0.4),
-      signs: IwaySignStyle(start: true),
+      preview: IwayPreviewStyle(show: true),
+      signs: IwaySignStyle(show: true),
     ));
     expect(changed.lifts!.combine, isTrue);
     expect(changed.lifts!.badgeColor, base.lifts!.badgeColor);
     expect(changed.sections!.tint, base.sections!.tint);
     expect(changed.sections!.roomDarkness, 0.4);
-    expect(changed.signs!.start, isTrue);
-    expect(changed.signs!.turns, base.signs!.turns);
+    expect(changed.preview!.show, isTrue);
+    expect(changed.preview!.speed, base.preview!.speed);
+    expect(changed.signs!.show, isTrue);
+    expect(changed.signs!.boardColor, base.signs!.boardColor);
     expect(changed.route!.color, base.route!.color);
   });
 
@@ -126,9 +130,8 @@ iway:
     expect(c.roomLabels, IwayRoomLabels.upright);
     expect(c.patchLabels, IwayRoomLabels.upright);
     expect([
-      c.route!.highlight, c.route!.preview, c.route!.dots, c.route!.hideBehindWalls,
-      c.signs!.turns, c.signs!.start, c.signs!.destination, c.signs!.floorChanges,
-      c.lifts!.combine, c.sections!.tint,
+      c.route!.highlight, c.preview!.show, c.route!.dots, c.route!.hideBehindWalls,
+      c.signs!.show, c.lifts!.combine, c.sections!.tint,
     ], everyElement(isFalse));
   });
 }

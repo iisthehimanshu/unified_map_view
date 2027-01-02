@@ -69,13 +69,6 @@ class IwayRouteStyle {
   /// Whether markers and room names outside the clear area are hidden.
   final bool? highlightHidesMarkers;
 
-  /// Whether the camera can move along the route from start to end, floor by
-  /// floor, when the host asks for it (the SDK's Replay button).
-  final bool? preview;
-
-  /// How fast it goes, in metres per second.
-  final double? previewSpeed;
-
   /// Whether white dots are drawn along the route.
   final bool? dots;
 
@@ -105,8 +98,6 @@ class IwayRouteStyle {
     this.highlightDim,
     this.highlightColor,
     this.highlightHidesMarkers,
-    this.preview,
-    this.previewSpeed,
     this.dots,
     this.dotSpeed,
     this.dotColor,
@@ -124,8 +115,6 @@ class IwayRouteStyle {
         highlightDim: other?.highlightDim ?? highlightDim,
         highlightColor: other?.highlightColor ?? highlightColor,
         highlightHidesMarkers: other?.highlightHidesMarkers ?? highlightHidesMarkers,
-        preview: other?.preview ?? preview,
-        previewSpeed: other?.previewSpeed ?? previewSpeed,
         dots: other?.dots ?? dots,
         dotSpeed: other?.dotSpeed ?? dotSpeed,
         dotColor: other?.dotColor ?? dotColor,
@@ -134,6 +123,26 @@ class IwayRouteStyle {
         edgeColor: other?.edgeColor ?? edgeColor,
         edgeWidth: other?.edgeWidth ?? edgeWidth,
         hideBehindWalls: other?.hideBehindWalls ?? hideBehindWalls,
+      );
+}
+
+/// The preview of the route: the camera moves along it from start to end, floor
+/// by floor, when the host asks for it (the SDK's Replay button). Null fields
+/// keep the current setting.
+@immutable
+class IwayPreviewStyle {
+  /// Whether there is a preview.
+  final bool? show;
+
+  /// How fast it goes, in metres per second.
+  final double? speed;
+
+  const IwayPreviewStyle({this.show, this.speed});
+
+  /// This style with the fields [other] names written over it.
+  IwayPreviewStyle merge(IwayPreviewStyle? other) => IwayPreviewStyle(
+        show: other?.show ?? show,
+        speed: other?.speed ?? speed,
       );
 }
 
@@ -191,10 +200,10 @@ class IwaySectionStyle {
 /// The sign boards along the route. Null fields keep the current setting.
 @immutable
 class IwaySignStyle {
-  /// Which signs are drawn: at the turns, "You are here" at the start, the
-  /// destination's (off, it is the destination pin) and at a lift, stairs or
-  /// escalator the route takes.
-  final bool? turns, start, destination, floorChanges;
+  /// Whether the signs are drawn, all of them together: at the turns, "You are
+  /// here" at the start, the destination's (off, it is the destination pin) and
+  /// at a lift, stairs or escalator the route takes.
+  final bool? show;
 
   /// The smallest turn, in degrees, that gets a sign.
   final double? minTurnAngle;
@@ -207,10 +216,7 @@ class IwaySignStyle {
   final String? boardColor, accentColor, destinationColor;
 
   const IwaySignStyle({
-    this.turns,
-    this.start,
-    this.destination,
-    this.floorChanges,
+    this.show,
     this.minTurnAngle,
     this.minZoom,
     this.boardColor,
@@ -220,10 +226,7 @@ class IwaySignStyle {
 
   /// This style with the fields [other] names written over it.
   IwaySignStyle merge(IwaySignStyle? other) => IwaySignStyle(
-        turns: other?.turns ?? turns,
-        start: other?.start ?? start,
-        destination: other?.destination ?? destination,
-        floorChanges: other?.floorChanges ?? floorChanges,
+        show: other?.show ?? show,
         minTurnAngle: other?.minTurnAngle ?? minTurnAngle,
         minZoom: other?.minZoom ?? minZoom,
         boardColor: other?.boardColor ?? boardColor,
@@ -264,8 +267,6 @@ class IwaySignStyle {
 ///     highlightDim: 0.5         # 0..1, how strongly the rest is covered
 ///     highlightColor: "#FFFFFF" # with this: white fades, black darkens
 ///     highlightHidesMarkers: true  # no markers or room names out there
-///     preview: true             # Replay moves the camera along the route
-///     previewSpeed: 2.5         # metres per second
 ///     dots: true                # white dots along the route
 ///     dotSpeed: 1.1             # 0 = still
 ///     dotColor: "#FFFFFF"
@@ -274,6 +275,9 @@ class IwaySignStyle {
 ///     edgeColor: "#0B1B3A"
 ///     edgeWidth: 1.5            # 0 = no edge
 ///     hideBehindWalls: true
+///   preview:
+///     show: true                # Replay moves the camera along the route
+///     speed: 2.5                # metres per second
 ///   lifts:
 ///     combine: true             # nearby lifts as one icon with a count
 ///     combineRadius: 10         # metres
@@ -284,10 +288,7 @@ class IwaySignStyle {
 ///     floorLightness: 0.7       # 0..1, 1 = white
 ///     roomDarkness: 0.15        # 0..1, 1 = black
 ///   signs:
-///     turns: true
-///     start: true               # "You are here"
-///     destination: true         # false = the destination pin
-///     floorChanges: true        # lift / stairs / escalator
+///     show: true                # turns, start, destination, floor changes
 ///     minTurnAngle: 35          # degrees
 ///     minZoom: 18
 ///     boardColor: "#0B3FA8"
@@ -314,6 +315,7 @@ class IwayOptions {
   final double? maxZoom;
   final IwayGestures? gestures;
   final IwayRouteStyle? route;
+  final IwayPreviewStyle? preview;
   final IwayLiftStyle? lifts;
   final IwaySectionStyle? sections;
   final IwaySignStyle? signs;
@@ -327,6 +329,7 @@ class IwayOptions {
     this.maxZoom,
     this.gestures,
     this.route,
+    this.preview,
     this.lifts,
     this.sections,
     this.signs,
@@ -352,6 +355,7 @@ class IwayOptions {
               doubleTapZoom: g1?.doubleTapZoom ?? g0?.doubleTapZoom,
             ),
       route: route?.merge(other.route) ?? other.route,
+      preview: preview?.merge(other.preview) ?? other.preview,
       lifts: lifts?.merge(other.lifts) ?? other.lifts,
       sections: sections?.merge(other.sections) ?? other.sections,
       signs: signs?.merge(other.signs) ?? other.signs,
@@ -401,7 +405,7 @@ class IwayOptions {
       }
     }
 
-    unknownKeys(map, const {'roomLabels', 'patchLabels', 'light', 'view3D', 'zoom', 'gestures', 'route', 'lifts', 'sections', 'signs'}, 'iway.');
+    unknownKeys(map, const {'roomLabels', 'patchLabels', 'light', 'view3D', 'zoom', 'gestures', 'route', 'preview', 'lifts', 'sections', 'signs'}, 'iway.');
 
     IwayRoomLabels? labels(String key) {
       final v = map[key];
@@ -480,7 +484,7 @@ class IwayOptions {
     IwayRouteStyle? route;
     final r = section('route');
     if (r != null) {
-      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightColor', 'highlightHidesMarkers', 'preview', 'previewSpeed', 'dots', 'dotSpeed', 'dotColor',
+      unknownKeys(r, const {'highlight', 'highlightRadius', 'highlightDim', 'highlightColor', 'highlightHidesMarkers', 'dots', 'dotSpeed', 'dotColor',
         'color', 'width', 'edgeColor', 'edgeWidth', 'hideBehindWalls'}, 'iway.route.');
       route = IwayRouteStyle(
         highlight: flag(r['highlight'], 'route.highlight'),
@@ -489,8 +493,6 @@ class IwayOptions {
         highlightDim: number(r['highlightDim'], 'route.highlightDim')?.clamp(0.0, 1.0),
         highlightColor: color(r['highlightColor'], 'route.highlightColor'),
         highlightHidesMarkers: flag(r['highlightHidesMarkers'], 'route.highlightHidesMarkers'),
-        preview: flag(r['preview'], 'route.preview'),
-        previewSpeed: number(r['previewSpeed'], 'route.previewSpeed')?.clamp(0.5, 50.0),
         dots: flag(r['dots'], 'route.dots'),
         dotSpeed: number(r['dotSpeed'], 'route.dotSpeed'),
         dotColor: color(r['dotColor'], 'route.dotColor'),
@@ -499,6 +501,16 @@ class IwayOptions {
         edgeColor: color(r['edgeColor'], 'route.edgeColor'),
         edgeWidth: number(r['edgeWidth'], 'route.edgeWidth')?.clamp(0.0, double.infinity),
         hideBehindWalls: flag(r['hideBehindWalls'], 'route.hideBehindWalls'),
+      );
+    }
+
+    IwayPreviewStyle? preview;
+    final pv = section('preview');
+    if (pv != null) {
+      unknownKeys(pv, const {'show', 'speed'}, 'iway.preview.');
+      preview = IwayPreviewStyle(
+        show: flag(pv['show'], 'preview.show'),
+        speed: number(pv['speed'], 'preview.speed')?.clamp(0.5, 50.0),
       );
     }
 
@@ -529,13 +541,10 @@ class IwayOptions {
     IwaySignStyle? signs;
     final sg = section('signs');
     if (sg != null) {
-      unknownKeys(sg, const {'turns', 'start', 'destination', 'floorChanges', 'minTurnAngle',
-        'minZoom', 'boardColor', 'accentColor', 'destinationColor'}, 'iway.signs.');
+      unknownKeys(sg, const {'show', 'minTurnAngle', 'minZoom',
+        'boardColor', 'accentColor', 'destinationColor'}, 'iway.signs.');
       signs = IwaySignStyle(
-        turns: flag(sg['turns'], 'signs.turns'),
-        start: flag(sg['start'], 'signs.start'),
-        destination: flag(sg['destination'], 'signs.destination'),
-        floorChanges: flag(sg['floorChanges'], 'signs.floorChanges'),
+        show: flag(sg['show'], 'signs.show'),
         minTurnAngle: number(sg['minTurnAngle'], 'signs.minTurnAngle')?.clamp(0.0, 180.0),
         minZoom: number(sg['minZoom'], 'signs.minZoom'),
         boardColor: color(sg['boardColor'], 'signs.boardColor'),
@@ -553,6 +562,7 @@ class IwayOptions {
       maxZoom: maxZoom,
       gestures: gestures,
       route: route,
+      preview: preview,
       lifts: lifts,
       sections: sections,
       signs: signs,

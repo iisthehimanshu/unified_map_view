@@ -45,8 +45,6 @@ iway:
     highlightDim: 0.5        # 0..1, how strongly the rest is covered
     highlightColor: "#FFFFFF"  # with this: white fades, black darkens
     highlightHidesMarkers: true  # no markers or room names out there
-    preview: false           # a Replay button: the camera moves along the route
-    previewSpeed: 2.5        # metres per second
     dots: false              # white dots along the route
     dotSpeed: 1.1            # 0 = still
     dotColor: "#FFFFFF"
@@ -55,6 +53,9 @@ iway:
     edgeColor: "#FFFFFF"
     edgeWidth: 3             # 0 = no edge
     hideBehindWalls: false   # walls in front of the route hide it in 3D
+  preview:
+    show: false              # a Replay button: the camera moves along the route
+    speed: 3                 # metres per second
   lifts:
     combine: false           # nearby lifts as one icon with a count
     combineRadius: 10        # metres
@@ -65,10 +66,7 @@ iway:
     floorLightness: 0.7      # 0..1, 1 = white
     roomDarkness: 0.15       # 0..1, 1 = black
   signs:                     # off: MapLibre's turn arrows and callouts
-    turns: false
-    start: false             # "You are here"
-    destination: false       # false = the destination pin
-    floorChanges: false      # lift / stairs / escalator
+    show: false              # turns, start, destination and floor changes
     minTurnAngle: 35         # degrees
     minZoom: 18              # turn and floor-change signs are hidden below it
     boardColor: "#0B3FA8"

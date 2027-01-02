@@ -112,10 +112,11 @@ await controller.setRouteStyle(highlight: true, dots: true);
 |---|---|
 | `roomLabels`, `patchLabels` | Flat or upright labels |
 | `light`, `view3D`, `zoom`, `gestures` | Lighting, tilt, zoom limits and gesture switches |
-| `route` | Highlight, preview, dots, line style and wall occlusion |
+| `route` | Highlight, dots, line style and wall occlusion |
+| `preview` | The Replay button's move along the route, and its speed |
 | `lifts` | Grouping and lift names |
 | `sections` | Section tint and shading |
-| `signs` | Turn, start, destination and floor-change boards |
+| `signs` | Turn, start, destination and floor-change boards, with one switch |
 
 See [example configuration](docs/map_config.example.yaml) and [layer guide](docs/map_layers.md). The layer guide describes MapLibre-style layer IDs. Check the adapter's layer inventory before assuming every layer exists on both renderers.
 

@@ -1343,7 +1343,7 @@ class IwayMapProvider extends BaseMapProvider {
       for (final leg in legs)
         (
           floor: leg.floor,
-          way: RoutePreview(leg.points, speed: _routeStyle.previewSpeed ?? 2.5)
+          way: RoutePreview(leg.points, speed: _iwayOptions.preview?.speed ?? 2.5)
         ),
     ];
     if (previews.fold(0.0, (sum, p) => sum + p.way.length) < 5) return false;
@@ -1553,8 +1553,8 @@ class IwayMapProvider extends BaseMapProvider {
   IwayRouteStyle get _routeStyle =>
       _iwayOptions.route ?? const IwayRouteStyle();
 
-  /// Whether [previewPath] does anything: [IwayRouteStyle.preview].
-  bool get previewsRoute => _routeStyle.preview != false;
+  /// Whether [previewPath] does anything: [IwayPreviewStyle.show].
+  bool get previewsRoute => _iwayOptions.preview?.show != false;
 
   IwayLiftStyle get _liftStyle => _iwayOptions.lifts ?? const IwayLiftStyle();
   IwaySectionStyle get _sectionStyle =>
@@ -4756,7 +4756,7 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// The route's end, drawn as its green sign.
   bool _isDestinationSign(GeoJsonMarker marker) =>
-      _signStyle.destination != false && _isNamedDestination(marker);
+      _signStyle.show != false && _isNamedDestination(marker);
 
   static bool _isNamedDestination(GeoJsonMarker marker) =>
       marker.iconName == 'Destination' && (marker.title ?? '').trim().isNotEmpty;
@@ -4907,7 +4907,7 @@ class IwayMapProvider extends BaseMapProvider {
           floorChangeLabel is String && floorChangeLabel.isNotEmpty &&
           line.points.isNotEmpty) {
         final end = line.points.last;
-        final signs = _signStyle.floorChanges != false;
+        final signs = _signStyle.show != false;
         final bubbleIconId = signs
             ? await _ensureSignBoardImage(
                 controller, floorChangeLabel, icon: _floorChangeIcon(floorChangeLabel))
@@ -4960,7 +4960,7 @@ class IwayMapProvider extends BaseMapProvider {
           if (diff > 180) diff -= 360;
           if (diff < -180) diff += 360;
 
-          if (_signStyle.turns == false) {
+          if (_signStyle.show == false) {
             // As on the MapLibre map: an arrow on every bend.
             if (diff.abs() <= TurnArrows.minTurnAngle) continue;
             final a = line.points[i - 1], b = line.points[i], c = line.points[i + 1];
@@ -4974,8 +4974,6 @@ class IwayMapProvider extends BaseMapProvider {
                 'path': true,
                 'style': 'solid',
                 'isGreyOverlay': false,
-                'bearing': b1, // turns the icon so its tail lies on the route
-                'icon': await _ensureTurnArrowImage(controller, diff),
                 'turnBubbleIcon': await _ensureTurnCalloutImage(controller, _turnLabel(diff)),
                 'routeId': line.id,
                 'routeIndex': i,
@@ -5070,7 +5068,11 @@ class IwayMapProvider extends BaseMapProvider {
     return 2 * R * atan2(sqrt(h), sqrt(1 - h));
   }
 
+  /// Counts the calls of [_refreshCornerVisibility]; only the last one draws.
+  int _cornerRefresh = 0;
+
   Future<void> _refreshCornerVisibility(IwayMapController controller) async {
+    final refresh = ++_cornerRefresh;
     final cameraPos = controller.cameraPosition;
     final zoom = cameraPos?.zoom ?? 16.0;
     final lat = cameraPos?.target.latitude ?? 0.0;
@@ -5081,10 +5083,32 @@ class IwayMapProvider extends BaseMapProvider {
       ..._signFeatures(zoom, lat, upcoming),
     ];
     _visibleTurnKey = _turnKey(upcoming);
+    await _aimTurnArrows(controller, features, zoom - _zoomShift, lat);
+    if (refresh != _cornerRefresh) return;
     await controller.setGeoJsonSource(_pathCornerSourceId, {
       "type": "FeatureCollection",
       "features": features,
     });
+  }
+
+  /// Gives the arrows among [features] the direction of the route over their own
+  /// length at MapLibre zoom [zoom]. The piece of route right at the bend may be
+  /// shorter than the arrow, which then stuck out of the line.
+  Future<void> _aimTurnArrows(IwayMapController controller,
+      List<Map<String, dynamic>> features, double zoom, double lat) async {
+    final metres = TurnArrows.armMeters(
+        zoom: zoom, latitude: lat, imagePx: _turnArrowImagePx / _mapLibreImageRatio);
+    for (final feature in features) {
+      final properties = feature['properties'] as Map<String, dynamic>;
+      final route = _cornerRoutes[properties['routeId']];
+      if (properties['arrowFits'] != true || route == null) continue;
+      final i = properties['routeIndex'] as int;
+      final from = _calculateBearing(TurnArrows.reach(route, i, -1, metres), route[i]);
+      final to = _calculateBearing(route[i], TurnArrows.reach(route, i, 1, metres));
+      properties['bearing'] = from; // the icon's tail points down
+      properties['icon'] =
+          await _ensureTurnArrowImage(controller, (to - from + 540) % 360 - 180);
+    }
   }
 
   /// Turns most important first: the [upcoming] one, then the sharpest.
@@ -5103,7 +5127,7 @@ class IwayMapProvider extends BaseMapProvider {
   List<Map<String, dynamic>> _arrowFeatures(
       double zoom, double lat, Map<String, dynamic>? upcoming) {
     if (zoom < TurnArrows.minZoom) return const [];
-    final turns = _signStyle.turns == false
+    final turns = _signStyle.show == false
         ? _sortedTurns(_allCornerFeatures, upcoming)
         : const <Map<String, dynamic>>[];
     final shown = TurnArrows.visible(
@@ -5127,19 +5151,19 @@ class IwayMapProvider extends BaseMapProvider {
     }
     return [
       for (final i in shown.keys) turns[i],
-      if (_signStyle.floorChanges == false) ..._floorChangeFeatures,
+      if (_signStyle.show == false) ..._floorChangeFeatures,
     ];
   }
 
   /// The sign boards along the route at this map's zoom [zoom].
   List<Map<String, dynamic>> _signFeatures(
       double zoom, double lat, Map<String, dynamic>? upcoming) {
-    final start = _navigationPosition == null && _signStyle.start != false
+    final start = _navigationPosition == null && _signStyle.show != false
         ? _startSignFeature
         : null;
     final corners =
-        _signStyle.turns != false ? _allCornerFeatures : const <Map<String, dynamic>>[];
-    final floorChanges = _signStyle.floorChanges != false
+        _signStyle.show != false ? _allCornerFeatures : const <Map<String, dynamic>>[];
+    final floorChanges = _signStyle.show != false
         ? _floorChangeFeatures
         : const <Map<String, dynamic>>[];
     _startSignShown = start != null;
@@ -5352,6 +5376,8 @@ class IwayMapProvider extends BaseMapProvider {
   /// The turn arrows and callouts already registered with the current style.
   final Set<String> _registeredTurnImageIds = {};
 
+  static const double _turnArrowImagePx = kIsWeb ? 128.0 : 256.0;
+
   /// Registers (once) the MapLibre map's arrow for a turn of [diff] degrees,
   /// in steps of 5, and returns its image id.
   Future<String> _ensureTurnArrowImage(IwayMapController controller, double diff) async {
@@ -5359,7 +5385,7 @@ class IwayMapProvider extends BaseMapProvider {
     final id = 'turn_arrow_$angle';
     if (_registeredTurnImageIds.contains(id)) return id;
     final bytes = await creator.createBentArrow(
-        angle: angle.toDouble(), size: kIsWeb ? 128.0 : 256.0);
+        angle: angle.toDouble(), size: _turnArrowImagePx);
     await _addImageSafe(controller, id, bytes, false, _mapLibreImageRatio);
     _registeredTurnImageIds.add(id);
     return id;
