@@ -316,6 +316,7 @@ class AnnotationController{
       }
       print("onReadyLandmarkSelectionID ${_unifiedMapController.onReadyLandmarkSelectionID}");
       if(_unifiedMapController.onReadyLandmarkSelectionID != null && _unifiedMapController.onReadyLandmarkSelectionID!.isNotEmpty){
+        await _unifiedMapController.deferredMarkersAdded;
         await _unifiedMapController.selectLocation(polyID: _unifiedMapController.onReadyLandmarkSelectionID!);
       }
     }catch(e, stackTrace){

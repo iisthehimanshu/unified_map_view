@@ -755,6 +755,8 @@ class UnifiedMapController extends ChangeNotifier {
       // icons finish. The venueRendered wait keeps the bake from competing with
       // the polygon paint (web is single-threaded); the timeout is a safety net
       // for a venue with no polygons at all.
+      final markersAdded = Completer<void>();
+      _deferredMarkersAdded = markersAdded.future;
       unawaited(() async {
         try {
           await PerfTrace.timeAsync(
@@ -764,12 +766,16 @@ class UnifiedMapController extends ChangeNotifier {
                 print('deferred markers: venue-render signal never came, '
                     'starting markers anyway');
               }));
-          await PerfTrace.timeAsync(
+          final adding = PerfTrace.timeAsync(
               'deferred addMarkers (${markers.length})', addAllMarkers);
+          markersAdded.complete();
+          await adding;
           notifyListeners();
         } catch (e) {
           // Detached, so an escape here would be an unhandled async error.
           print('deferred marker rendering failed: $e');
+        } finally {
+          if (!markersAdded.isCompleted) markersAdded.complete();
         }
       }());
     } else {
@@ -846,6 +852,10 @@ class UnifiedMapController extends ChangeNotifier {
       await currentProviderImplementation.clearFurniture(_currentMapController);
     }
   }
+
+  Future<void> _deferredMarkersAdded = Future<void>.value();
+
+  Future<void> get deferredMarkersAdded => _deferredMarkersAdded;
 
   Future<void> selectLocation({required String polyID}) async {
     if (_currentMapController != null) {
