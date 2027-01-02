@@ -380,29 +380,40 @@ class GeoJsonMarker {
   /// on-map size; large enough to stay sharp zoomed right into a booth.
   static const double exhibitorLogoBakeEdge = 128;
 
-  /// Logo url of the exhibitor attached to a landmark, or null when the
-  /// landmark has no exhibitor or the exhibitor has no logo.
+  static Iterable<Map> _exhibitors(Map<String, dynamic>? properties) {
+    final refs = properties?["exhibitorRefs"];
+    return (refs is List && refs.isNotEmpty
+            ? refs
+            : [properties?["exhibitorRef"]])
+        .whereType<Map>();
+  }
+
+  /// Logo url of the first exhibitor attached to a landmark that has a logo,
+  /// or null when there is none.
   static String? exhibitorLogoUrl(Map<String, dynamic>? properties) {
-    final exhibitor = properties?["exhibitorRef"];
-    if (exhibitor is! Map) return null;
-    final branding = exhibitor["brandingDetails"];
-    if (branding is! Map) return null;
-    final logo = pick(branding["companyLogo"])?.trim();
-    if (logo == null || !logo.startsWith('http')) return null;
-    return logo;
+    for (final exhibitor in _exhibitors(properties)) {
+      final branding = exhibitor["brandingDetails"];
+      if (branding is! Map) continue;
+      final logo = pick(branding["companyLogo"])?.trim();
+      if (logo != null && logo.startsWith('http')) return logo;
+    }
+    return null;
   }
 
-  /// Organisation name of the exhibitor attached to a landmark, or null when
-  /// the landmark has no exhibitor or the exhibitor is unnamed.
+  /// Organisation names of the exhibitors attached to a landmark, joined with
+  /// " / ", or null when the landmark has no named exhibitor.
   static String? exhibitorName(Map<String, dynamic>? properties) {
-    final exhibitor = properties?["exhibitorRef"];
-    if (exhibitor is! Map) return null;
-    final organization = exhibitor["organizationDetails"];
-    if (organization is! Map) return null;
-    return pick(pick(organization["organizationName"])?.trim());
+    final names = <String>{};
+    for (final exhibitor in _exhibitors(properties)) {
+      final organization = exhibitor["organizationDetails"];
+      if (organization is! Map) continue;
+      final name = pick(pick(organization["organizationName"])?.trim());
+      if (name != null) names.add(name);
+    }
+    return pick(names.join(' / '));
   }
 
-  /// Whether this marker draws an exhibitor logo in place of its name.
+  /// Whether this marker draws an exhibitor logo above its name.
   bool get isExhibitorLogo =>
       customRendering && !textVisibility && exhibitorLogoUrl(properties) != null;
 
@@ -506,9 +517,10 @@ class GeoJsonMarker {
       dotColor = styleMatch.style.dotHex;
     }
 
-    // Exhibitor booth: the company logo stands in for the name. After the
+    // Exhibitor booth: the company logo with the name below it, drawn by the
+    // renderer as map text rather than baked into the logo. After the
     // asset block on purpose — that block overwrites textVisibility and
-    // anchor, and a logo marker needs its label off and a centered anchor
+    // anchor, and a logo marker needs its baked label off and its own anchor
     // whatever the landmark type matched. Baked through the custom-rendering
     // path so the upload (anything up to several thousand px wide) is
     // downscaled instead of registered at native size. Sizing against the
@@ -544,8 +556,8 @@ class GeoJsonMarker {
 
     if (parsedTitle == null || parsedTitle.isEmpty) {
       // An exhibitor with no organisation name: a logo marker still keeps the
-      // landmark name even though it is not drawn, because the renderer falls
-      // back to the title when the logo cannot be loaded.
+      // landmark name, drawn below the logo or on its own when the logo cannot
+      // be loaded.
       if (feature.properties?["textLive"] ?? (assetPath == null || exhibitorLogo != null)) {
         parsedTitle =
             pick(feature.properties?["renderName"]) ??

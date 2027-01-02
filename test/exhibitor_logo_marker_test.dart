@@ -10,7 +10,8 @@ const _logo =
 
 /// A global Booth landmark, shaped like the IITDelhi venue response once
 /// `GlobalAppGeoGeometry` has wrapped the point's coordinates in a list.
-Map<String, dynamic> _boothJson({Object? exhibitorRef, bool? textLive = true}) =>
+Map<String, dynamic> _boothJson(
+        {Object? exhibitorRef, Object? exhibitorRefs, bool? textLive = true}) =>
     {
       'id': 'booth-g1',
       'building_ID': 'b1',
@@ -27,6 +28,7 @@ Map<String, dynamic> _boothJson({Object? exhibitorRef, bool? textLive = true}) =
         'imageLive': true,
         if (textLive != null) 'textLive': textLive,
         if (exhibitorRef != null) 'exhibitorRef': exhibitorRef,
+        if (exhibitorRefs != null) 'exhibitorRefs': exhibitorRefs,
       },
     };
 
@@ -35,7 +37,7 @@ GeoJsonMarker _marker(Map<String, dynamic> json) =>
 
 void main() {
   group('exhibitor logo markers', () {
-    test('a booth with an exhibitor logo draws the logo, not its name', () {
+    test('a booth with an exhibitor logo draws the logo and its name', () {
       final marker = _marker(_boothJson(exhibitorRef: {
         'organizationDetails': {'organizationName': 'CDAC Mumbai'},
         'brandingDetails': {'companyLogo': _logo},
@@ -47,7 +49,6 @@ void main() {
       expect(marker.customRendering, isTrue);
       expect(marker.imageSize, GeoJsonMarker.exhibitorLogoSize);
       expect(marker.isExhibitorLogo, isTrue);
-      // Kept for the renderer's fallback when the logo cannot be loaded.
       expect(marker.title, 'CDAC Mumbai');
     });
 
@@ -105,6 +106,40 @@ void main() {
 
       expect(marker.isExhibitorLogo, isFalse);
       expect(marker.textVisibility, isTrue);
+      expect(marker.title, 'CDAC Mumbai');
+    });
+  });
+
+  group('several exhibitors on one booth', () {
+    Map<String, dynamic> exhibitor(String name, [String? logo]) => {
+          'organizationDetails': {'organizationName': name},
+          'brandingDetails': {if (logo != null) 'companyLogo': logo},
+        };
+
+    test('names are joined once each and the first logo is used', () {
+      final marker = _marker(_boothJson(exhibitorRefs: [
+        exhibitor('Acme '),
+        exhibitor('CDAC Mumbai', _logo),
+        exhibitor('Acme'),
+      ]));
+
+      expect(marker.title, 'Acme / CDAC Mumbai');
+      expect(marker.assetPath, _logo);
+      expect(marker.isExhibitorLogo, isTrue);
+    });
+
+    test('names replace the booth number when there is no logo', () {
+      final marker = _marker(_boothJson(exhibitorRefs: [exhibitor('Acme')]));
+
+      expect(marker.title, 'Acme');
+      expect(marker.textVisibility, isTrue);
+      expect(marker.isExhibitorLogo, isFalse);
+    });
+
+    test('an empty list falls back to the single exhibitor', () {
+      final marker = _marker(_boothJson(
+          exhibitorRef: exhibitor('CDAC Mumbai'), exhibitorRefs: []));
+
       expect(marker.title, 'CDAC Mumbai');
     });
   });

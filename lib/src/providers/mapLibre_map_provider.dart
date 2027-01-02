@@ -2731,10 +2731,9 @@ class MaplibreMapProvider extends BaseMapProvider {
               ],
             },
             'properties': {
-              // An exhibitor booth shows its logo instead of its name, so the
-              // name is only drawn when the logo failed to register.
-              'title': (marker.textVisibility ||
-                      (marker.isExhibitorLogo && !_hasUsableIcon(marker)))
+              // An exhibitor booth's name is drawn below its logo, or on its own
+              // when the logo failed to register.
+              'title': (marker.textVisibility || marker.isExhibitorLogo)
                   ? creator.formatText(
                   marker.title ?? "", TextFormat.smartWrap)
                   : '',
@@ -5030,7 +5029,9 @@ class MaplibreMapProvider extends BaseMapProvider {
         isGallery ? 14.0 : (marker.properties?["fontSize"] ?? 14.5);
     final Offset anchor =
         marker.renderAnchor ?? marker.anchor ?? const Offset(0.5, 0.5);
-    final String text = marker.textVisibility ? (marker.title ?? "") : "";
+    final String text = marker.textVisibility || marker.isExhibitorLogo
+        ? (marker.title ?? "")
+        : "";
     // The branch discriminators matter: a museum POI and a pill marker with the
     // same asset and label are different pictures.
     final key = 'main|${marker.customRendering}'
@@ -5685,11 +5686,12 @@ class MaplibreMapProvider extends BaseMapProvider {
           final logo = await creator.createLogoMarker(
             imageBytes: logoBytes,
             edge: GeoJsonMarker.exhibitorLogoBakeEdge,
+            named: marker.title?.isNotEmpty ?? false,
           );
           await _registerBakedIcon(
             controller,
             marker,
-            // No label, so the zoomed-out variant is the same picture.
+            // No baked label, so the zoomed-out variant is the same picture.
             _BakedMarkerIcon(
               main: logo.icon,
               smallIconId: marker.id,
@@ -6213,6 +6215,22 @@ class MaplibreMapProvider extends BaseMapProvider {
         iconAnchor: ["get", "iconAnchor"],
         iconAllowOverlap: false,
         iconOpacity: iconOpacity,
+        textField: [
+          "step",
+          ["zoom"],
+          "",
+          18,
+          ["case", ["has", "logoScale"], ["get", "title"], ""],
+        ],
+        textFont: _kMarkerLabelFont,
+        textSize: 14,
+        textColor: _kMarkerLabelColor,
+        textHaloColor: "#f8f9fa",
+        textHaloWidth: 1.5,
+        textAnchor: "top",
+        textAllowOverlap: false,
+        textOptional: true,
+        textOpacity: iconOpacity,
       );
 
   /// Full property set for the fixed/rotated marker layer (features carrying a

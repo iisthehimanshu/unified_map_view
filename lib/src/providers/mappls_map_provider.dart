@@ -1275,7 +1275,7 @@ class MapplsMapProvider extends BaseMapProvider {
           creator.createUnifiedMarker(
             imageSize: marker.imageSize ?? const Size(85, 85),
             fontSize: 14.5,
-            text: marker.textVisibility? marker.title??"":"",
+            text: marker.textVisibility || marker.isExhibitorLogo ? marker.title??"":"",
             imageSource: marker.assetPath,
             imageBytes: sourceBytes,
             layout: MarkerLayout.vertical,

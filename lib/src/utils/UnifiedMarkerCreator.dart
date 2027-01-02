@@ -667,10 +667,11 @@ class UnifiedMarkerCreator {
   ///
   /// The tight canvas is the point. The renderer sizes these against a
   /// polygon on the ground, so it has to know how big the picture is, and
-  /// "longer edge == [edge]" holds for every aspect ratio.
+  /// "longer edge == [edge]" holds unless [named] halves the height.
   Future<MarkerIconWithAnchor> createLogoMarker({
     required Uint8List imageBytes,
     required double edge,
+    bool named = false,
   }) async {
     final double edgePx = edge * markerBakeRatio;
     // Width-capped decode keeps the aspect ratio; a portrait logo comes back
@@ -680,7 +681,8 @@ class UnifiedMarkerCreator {
     final ui.Image logo = (await codec.getNextFrame()).image;
     final double srcW = logo.width.toDouble();
     final double srcH = logo.height.toDouble();
-    final double scale = edgePx / max(srcW, srcH);
+    final double scale =
+        min(edgePx / srcW, (named ? edgePx / 2 : edgePx) / srcH);
     final int canvasW = max(1, (srcW * scale).round());
     final int canvasH = max(1, (srcH * scale).round());
 
@@ -699,7 +701,7 @@ class UnifiedMarkerCreator {
       throw Exception('Failed to encode logo marker to PNG.');
     }
     return MarkerIconWithAnchor(
-        byteData.buffer.asUint8List(), const Offset(0.5, 0.5));
+        byteData.buffer.asUint8List(), Offset(0.5, named ? 1.0 : 0.5));
   }
 
   String formatText(String text, TextFormat format) {
