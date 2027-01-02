@@ -18,6 +18,7 @@ import 'package:unified_map_view/src/models/selectedLocation.dart';
 import '../utils/UnifiedMarkerCreator.dart';
 import '../utils/landmark_look.dart';
 import '../utils/marker_dot.dart';
+import '../utils/marker_image_bytes.dart';
 import '../utils/geoJson/geoJsonUtils.dart';
 import '../utils/ground_polygons.dart';
 import '../utils/marker_grouping.dart';
@@ -206,6 +207,7 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// Rooms with a height that stand in a section the data does not put them in.
   final String _extrudedInSectionPolygonLayerId = 'extruded-in-section-polygon-layer';
+  final String _extrudedCampusPolygonLayerId = 'extruded-campus-polygon-layer';
 
   /// The basemap raster layer declared in [osmRasterStyle]. Named here so
   /// greyscale can set raster-saturation on it.
@@ -315,6 +317,7 @@ class IwayMapProvider extends BaseMapProvider {
     _extrudedPolygonLayerId: MapLayer.extrusions,
     _extrudedSectionPolygonLayerId: MapLayer.extrusions,
     _extrudedInSectionPolygonLayerId: MapLayer.extrusions,
+    _extrudedCampusPolygonLayerId: MapLayer.extrusions,
     // polylines
     _pathSolidLayerId: MapLayer.routeLine,
     _pathDotsLayerId: MapLayer.routeLine,
@@ -970,6 +973,7 @@ class IwayMapProvider extends BaseMapProvider {
               // re-creation below registers fresh ones.
               _layerReAdders.clear();
               _reAddedState.clear();
+              _earlyTiers = null;
 
               // Re-register all marker icons — style reload wipes addImage() calls
               //
@@ -1831,8 +1835,10 @@ class IwayMapProvider extends BaseMapProvider {
   /// The tiers in force: the venue's, minus what would cover the selection.
   ZoomTiers get _zoomTiers {
     // Before the venue is known: a placeholder one, as on MapLibre.
-    final t = ZoomTiers.from(_campusZoom ?? 15.0 + _zoomShift,
-        hasCampus: _hasCampus, fade: _fadeEnabled);
+    final early = _campusZoom == null ? _earlyCampusZoom : null;
+    final t = ZoomTiers.from(_campusZoom ?? early ?? 15.0 + _zoomShift,
+        hasCampus: early == null ? _hasCampus : _computeHasCampus(),
+        fade: _fadeEnabled);
     final selected = selectedLocation;
     if (selected == null) return t;
     final id = (selected.polygon?.id ?? selected.marker?.id) as String;
@@ -1840,6 +1846,44 @@ class IwayMapProvider extends BaseMapProvider {
             selected.marker?.properties?['type'])
         ?.toString();
     return t.forSelection(type, onCampus: _isCampusFeature(id));
+  }
+
+  /// The venue's campus zoom while [_applyZoomTiers] has not run yet, which
+  /// waits for every layer to exist. Without it the map opened on placeholder
+  /// tiers: the rooms flashed up before their building's patch covered them.
+  double? get _earlyCampusZoom => _polygons.any((p) =>
+          p.properties?['type']?.toString().toLowerCase() == 'boundary')
+      ? _computeCampusZoom()
+      : null;
+
+  /// The tiers last given to the polygon layers before [_applyZoomTiers] ran.
+  ZoomTiers? _earlyTiers;
+
+  /// Gives the polygon layers the venue's tiers ahead of its polygons, when
+  /// they were created before those were known.
+  Future<void> _pushEarlyTiers(IwayMapController controller) async {
+    if (_campusZoom != null || _earlyCampusZoom == null) return;
+    final tiers = _zoomTiers;
+    if (tiers == _earlyTiers) return;
+    _earlyTiers = tiers;
+    final blocks = [
+      _extrudedPolygonLayerId,
+      _extrudedSectionPolygonLayerId,
+      _extrudedInSectionPolygonLayerId,
+      _extrudedCampusPolygonLayerId,
+    ];
+    blocks.forEach(_reAddedState.remove);
+    await _applyLayerPolicy(controller, force: true, only: [
+      _sectionPolygonLayerId,
+      _sectionTintLayerId,
+      _subSectionPolygonLayerId,
+      _normalPolygonLayerId,
+      _patternPolygonLayerId,
+      _groundPolygonLayerId,
+      _patchAboveCampusPolygonLayerId,
+      _patchAbovePolygonLayerId,
+      ...blocks,
+    ]);
   }
 
   @visibleForTesting
@@ -1946,8 +1990,11 @@ class IwayMapProvider extends BaseMapProvider {
   /// Rooms drawn as 3D blocks.
   Object? _blockOpacity(_OpacityResolver op, _RoomBlocks blocks) =>
       _zoomTiers.blockOpacity(op(1.0),
-          underSection: blocks != _RoomBlocks.open,
-          patched: !_mapFaded,
+          underSection: blocks == _RoomBlocks.ownSection ||
+              blocks == _RoomBlocks.inSection,
+          // No building patch lies over the campus grounds: they stay until
+          // the campus patch, as on MapLibre.
+          patched: !_mapFaded && blocks != _RoomBlocks.campus,
           flat: !_config.immersive && blocks == _RoomBlocks.ownSection);
 
   /// Furniture: fine detail, hidden from the section tier down.
@@ -3092,13 +3139,7 @@ class IwayMapProvider extends BaseMapProvider {
     final id = _groupIconId(group);
     final marker = group.members.first;
     try {
-      final path = marker.assetPath!;
-      Uint8List? bytes;
-      if (path.startsWith('http')) {
-        bytes = await CacheController().fetchWithCache(path);
-      } else {
-        bytes = (await rootBundle.load(path)).buffer.asUint8List();
-      }
+      var bytes = await loadMarkerImageBytes(marker.assetPath!);
       if ((bytes == null || bytes.isEmpty) && marker.fallbackAssetPath != null) {
         bytes = (await rootBundle.load(marker.fallbackAssetPath!))
             .buffer
@@ -3840,6 +3881,7 @@ class IwayMapProvider extends BaseMapProvider {
         ]);
     }
 
+    await _pushEarlyTiers(controller);
     await controller.setGeoJsonSource(
       _polygonSourceId,
       {
@@ -4137,6 +4179,9 @@ class IwayMapProvider extends BaseMapProvider {
   /// Layers that must always draw on top of furniture: every marker/label
   /// symbol layer, the route/polyline layers and the user-location layers.
   late final Set<String> _aboveFurnitureLayerIds = {
+    // Furniture is 3D too: above the flat highlight it would push that under
+    // the rooms (see enablePolygonLayers).
+    _selectedPlainPolygonLayerId,
     _polylineLayerId,
     _pathOutlineLayerId,
     _pathSolidLayerId,
@@ -6345,14 +6390,7 @@ class IwayMapProvider extends BaseMapProvider {
           return true;
         }
       } else {
-        Uint8List? iconBytes;
-        if (marker.assetPath!.startsWith('http')) {
-          final response = await CacheController().fetchWithCache(marker.assetPath!);
-          iconBytes = response;
-        } else {
-          final bd = await rootBundle.load(marker.assetPath!);
-          iconBytes = bd.buffer.asUint8List();
-        }
+        Uint8List? iconBytes = await loadMarkerImageBytes(marker.assetPath!);
         // A server upload that is missing or truncated must not cost the marker
         // its icon. `imageFile` wins the assetPath slot outright during parsing
         // (`assetPath ??= asset.assetPath`), so the bundled artwork the landmark
@@ -6452,6 +6490,17 @@ class IwayMapProvider extends BaseMapProvider {
   /// lighter on the plan. Label spacing below the icon follows it.
   static const double _kMarkerIconSize = 0.4;
 
+  /// Padding around a marker's icon in collision, in logical pixels. It makes
+  /// the collision box as large as on the MapLibre map, whose icons are 80
+  /// screen pixels (see MaplibreMapProvider's _kMarkerCollisionPadding), so the
+  /// same markers give way to dots at the same zoom. Sized to this map's own,
+  /// smaller icons it left a dot in nearly every room.
+  static double get _markerCollisionPadding {
+    final mapLibreSide = 80 / _mapLibreImageRatio * 0.8 * (kIsWeb ? 0.5 : _kPinScale);
+    return MarkerDot.paddingFor(mapLibreSide) +
+        (mapLibreSide - 80 * _kMarkerIconSize * _kIconScale) / 2;
+  }
+
   /// How much larger than the reference sizes the pins draw, as on MapLibre.
   static const double _kPinScale = kIsWeb ? 1.0 : 1.25;
 
@@ -6544,7 +6593,7 @@ class IwayMapProvider extends BaseMapProvider {
         // label with it and leaves a dot (Layer 2c).
         iconOptional: false,
         textOptional: true,
-        iconPadding: MarkerDot.paddingFor(80 * _kMarkerIconSize * _kIconScale),
+        iconPadding: _markerCollisionPadding,
         iconOpacity: opacity,
         textOpacity: opacity,
       );
@@ -7804,6 +7853,7 @@ class IwayMapProvider extends BaseMapProvider {
       _RoomBlocks.open => _extrudedPolygonLayerId,
       _RoomBlocks.ownSection => _extrudedSectionPolygonLayerId,
       _RoomBlocks.inSection => _extrudedInSectionPolygonLayerId,
+      _RoomBlocks.campus => _extrudedCampusPolygonLayerId,
     };
     try {
       await controller.removeLayer(id);
@@ -7826,6 +7876,11 @@ class IwayMapProvider extends BaseMapProvider {
         ...switch (blocks) {
           _RoomBlocks.open => [
               ["!", ["to-boolean", ["get", "sectionId"]]],
+              ["!", _kOnCampus],
+            ],
+          _RoomBlocks.campus => [
+              ["!", ["to-boolean", ["get", "sectionId"]]],
+              _kOnCampus,
             ],
           _RoomBlocks.ownSection => [
               ["to-boolean", ["get", "sectionId"]],
@@ -7908,28 +7963,11 @@ class IwayMapProvider extends BaseMapProvider {
       /// the polyline layer like the section itself: added after it, so it
       /// lands directly above it, and the boundary patch added later still
       /// goes on top.
-      await controller.addFillLayer(
-        _polygonSourceId,
-        _selectedPlainPolygonLayerId,
-        _layerProps(_selectedPlainPolygonLayerId, (op) => FillLayerProperties(
-          visibility: _visibility(_selectedPlainPolygonLayerId),
-          fillColor: _venueColor(LandmarkLook.selectedFill),
-          // Constant, as on MapLibre: the patches lie over it and cover it
-          // where they are drawn, so a tap shows at every zoom.
-          fillOpacity: op(LandmarkLook.selectedOpacity),
-          fillOutlineColor: _venueColor(LandmarkLook.selectedFill),
-        )),
-        filter: [
-          "all",
-          ["!", ["has", "height"]],
-          ["to-boolean", ["get", "isSelected"]],
-        ],
-        enableInteraction: true,
-        belowLayerId: await _webSafeBelowLayerId(controller, _polylineLayerId),
-      );
-
-      // Above the section layer too, for the same reason (a selected room
-      // with a height is highlighted here, not in the flat layer above).
+      ///
+      /// Rooms with a height first, the flat highlight above them: the
+      /// renderer draws a fill under the whole 3D scene when any extrusion
+      /// layer is above it, and the rooms then covered a selected section once
+      /// zoomed in.
       await controller.addFillExtrusionLayer(
         _polygonSourceId,
         _selectedExtrudedPolygonLayerId,
@@ -7968,13 +8006,32 @@ class IwayMapProvider extends BaseMapProvider {
             ["to-boolean", ["get", "isSelected"]],
           ],
           enableInteraction: true,
-          // Re-added at runtime, when the boundary patch exists: directly
-          // below it, which keeps it above the section and the flat selected
-          // highlight, as at creation.
+          // Re-added at runtime, when the flat highlight exists: directly
+          // below it, as at creation.
           belowLayerId: await _webSafeBelowLayerId(
-              controller, _patchAboveCampusPolygonLayerId),
+              controller, _selectedPlainPolygonLayerId),
         );
       };
+
+      await controller.addFillLayer(
+        _polygonSourceId,
+        _selectedPlainPolygonLayerId,
+        _layerProps(_selectedPlainPolygonLayerId, (op) => FillLayerProperties(
+          visibility: _visibility(_selectedPlainPolygonLayerId),
+          fillColor: _venueColor(LandmarkLook.selectedFill),
+          // Constant, as on MapLibre: the patches lie over it and cover it
+          // where they are drawn, so a tap shows at every zoom.
+          fillOpacity: op(LandmarkLook.selectedOpacity),
+          fillOutlineColor: _venueColor(LandmarkLook.selectedFill),
+        )),
+        filter: [
+          "all",
+          ["!", ["has", "height"]],
+          ["to-boolean", ["get", "isSelected"]],
+        ],
+        enableInteraction: true,
+        belowLayerId: await _webSafeBelowLayerId(controller, _polylineLayerId),
+      );
 
       /// 4️⃣ EXTRUDED — rooms outside any section, and (separately) rooms
       /// inside one, which hide under the section patch like MapLibre's
@@ -7988,6 +8045,9 @@ class IwayMapProvider extends BaseMapProvider {
       await _addExtrudedRoomLayer(controller, _RoomBlocks.inSection);
       _layerReAdders[_extrudedInSectionPolygonLayerId] =
           () => _addExtrudedRoomLayer(controller, _RoomBlocks.inSection);
+      await _addExtrudedRoomLayer(controller, _RoomBlocks.campus);
+      _layerReAdders[_extrudedCampusPolygonLayerId] =
+          () => _addExtrudedRoomLayer(controller, _RoomBlocks.campus);
 
       /// 5️⃣ NORMAL
       await controller.addFillLayer(
@@ -8072,7 +8132,8 @@ class IwayMapProvider extends BaseMapProvider {
           visibility: _visibility(_groundPolygonLayerId),
           fillColor: _venueColor(const ["get", "fillColor"]),
           // By the zoom alone, so that zooming does not build it again.
-          fillOpacity: _blockOpacity(op, _RoomBlocks.open),
+          // The patches are drawn over it, so none has to replace it.
+          fillOpacity: _blockOpacity(op, _RoomBlocks.campus),
         )),
         filter: ["to-boolean", ["get", "ground"]],
         // Taps find these polygons by their shapes (_hitTestPolygons).
@@ -8186,6 +8247,7 @@ class IwayMapProvider extends BaseMapProvider {
       _extrudedPolygonLayerId,
       _extrudedSectionPolygonLayerId,
       _extrudedInSectionPolygonLayerId,
+      _extrudedCampusPolygonLayerId,
       _selectedExtrudedPolygonLayerId,
       _roomNameLayerId,
       _sectionNameLayerId,
@@ -8206,6 +8268,7 @@ class IwayMapProvider extends BaseMapProvider {
       _extrudedPolygonLayerId,
       _extrudedSectionPolygonLayerId,
       _extrudedInSectionPolygonLayerId,
+      _extrudedCampusPolygonLayerId,
       _selectedExtrudedPolygonLayerId,
       _patchAboveCampusPolygonLayerId,
       _patchAbovePolygonLayerId,
@@ -9438,7 +9501,7 @@ class IwayMapProvider extends BaseMapProvider {
     {
       "id": "plain-background",
       "type": "background",
-      "paint": { "background-color": "#EFEFEF" }
+      "paint": { "background-color": "#555555" }
     },
     {
       "id": "font-anchor",
@@ -9455,5 +9518,6 @@ class IwayMapProvider extends BaseMapProvider {
 }
 
 /// Which rooms with a height a layer draws: those outside every section, those
-/// the data puts in one, and those that only stand in one.
-enum _RoomBlocks { open, ownSection, inSection }
+/// the data puts in one, those that only stand in one, and those on the campus
+/// grounds, outside every building.
+enum _RoomBlocks { open, ownSection, inSection, campus }

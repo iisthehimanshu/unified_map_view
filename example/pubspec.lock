@@ -238,7 +238,7 @@ packages:
     description:
       path: "."
       ref: iway-api
-      resolved-ref: d7ead4ea346f12f4dbe8d77b200caedfe8686895
+      resolved-ref: c21aa5ae2acb335263169a288ab5c4f9e3ddcd1c
       url: "https://github.com/Kanika1609/iway_indoor_map.git"
     source: git
     version: "0.5.0"

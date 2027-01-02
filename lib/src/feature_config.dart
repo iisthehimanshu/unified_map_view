@@ -68,7 +68,7 @@ class FeatureConfig {
     // ── Lifts ───────────────────────────────────────────────────────────────
     lifts: IwayLiftStyle(
       // Extra: lifts standing together draw as one icon with their count.
-      combine: true,
+      combine: false,
       combineRadius: 10, // metres
       badgeColor: '#30577D',
       showNames: true, // iWay look: false, a name only once selected
