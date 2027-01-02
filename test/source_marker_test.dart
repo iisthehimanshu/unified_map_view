@@ -37,11 +37,11 @@ void main() {
       const pixelRatio = 4.5;
       final creator = UnifiedMarkerCreator();
       final sharp = await _decode(await creator.createSourceMarker(
-          diameter: 10, pixelRatio: pixelRatio));
+          diameter: 24, pixelRatio: pixelRatio));
       final old = await _decode((await creator.createUnifiedMarker(
         text: '',
         imageBytes: File('assets/markers/source.png').readAsBytesSync(),
-        imageSize: const ui.Size(10, 10),
+        imageSize: const ui.Size(24, 24),
         fontSize: 14.5,
         customAnchor: const ui.Offset(0.5, 0.5),
       ))
@@ -56,8 +56,8 @@ void main() {
 
       final pixels = (await sharp.toByteData())!;
       final x = sharp.width ~/ 2;
-      final y = (7 * markerBakeRatio * pixelRatio).round();
-      expect(pixels.getUint32((y * sharp.width + x) * 4), 0x1688FFFF);
+      final y = (14 * markerBakeRatio * pixelRatio).round();
+      expect(pixels.getUint32((y * sharp.width + x) * 4), 0x24B9B0FF);
     });
   });
 }

@@ -68,19 +68,4 @@ class TurnArrows {
     }
     return kept;
   }
-
-  /// The small arrows along the route: how far apart they are, in logical
-  /// pixels, and their icon-size, by MapLibre zoom (each until the next).
-  /// MapLibre lays them out once per whole zoom and lets the gaps grow to
-  /// double until the next, so these are its symbol-spacing times 1.4.
-  static const Map<int, (double, double)> smallArrows = {
-    10: (14, 0.6),
-    12: (35, 0.65),
-    14: (56, 0.7),
-    15: (73, 0.725),
-    16: (90, 0.75),
-    17: (106, 0.775),
-    18: (123, 0.8),
-    19: (140, 0.8),
-  };
 }

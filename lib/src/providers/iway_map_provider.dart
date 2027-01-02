@@ -26,6 +26,7 @@ import '../utils/route_overlay.dart';
 import '../utils/route_preview.dart';
 import '../utils/route_proximity.dart';
 import '../utils/section_tint.dart';
+import '../utils/route_arrows.dart';
 import '../utils/turn_arrows.dart';
 import '../utils/zoom_tiers.dart';
 import '../enums/Theme.dart';
@@ -267,6 +268,8 @@ class IwayMapProvider extends BaseMapProvider {
   /// The MapLibre map's small arrows along the route, drawn while the moving
   /// dots are off.
   final String _pathArrowLayerId = 'path-arrow-layer';
+  final String _pathArrowSourceId = 'path-arrows-source';
+  static const String _kPathArrowImageId = '__path_arrow__';
   final String _pathSolidLayerId = 'path-solid-polyline-layer';
   final String _pathOutlineLayerId = 'path-solid-outline-polyline-layer';
   final String _pathDashedLayerId = 'path-dashed-polyline-layer';
@@ -927,7 +930,7 @@ class IwayMapProvider extends BaseMapProvider {
               _cornerFeaturesSignature = null;
               // Registered path arrow is wiped too.
               await _loadPathDotsImage(_controller!);
-              await _loadPathArrowImages(_controller!);
+              await _loadPathArrowImage(_controller!);
               _registeredSignBoardIds.clear();
               _registeredTurnImageIds.clear();
               // Same for the shared label-less icons. The baked bytes in
@@ -954,6 +957,7 @@ class IwayMapProvider extends BaseMapProvider {
               // The layers this was building are gone with the style, so a
               // fresh setup must be allowed to start rather than joining it.
               _furnitureLayerSetup = null;
+              _furnitureStyle++;
               // Every layer is about to be rebuilt, and each builder closes over
               // the fade zoom and 2D/3D mode of the style it was registered
               // under — so the stale ones must go. `_policy` deliberately does
@@ -1320,8 +1324,7 @@ class IwayMapProvider extends BaseMapProvider {
 
   /// Its radius on the screen, as the priority layer draws it.
   double get _sourceMarkerRadius {
-    final size = _symbols.where(_isSourceMarker).firstOrNull?.imageSize;
-    return (size?.width ?? 10) / 2 * markerBakeRatio / _mapLibreImageRatio * _kPriorityIconSize;
+    return _kSourcePinSize / 2 * markerBakeRatio / _mapLibreImageRatio * _kRoutePinIconSize;
   }
 
   /// Leaves the source marker at the start out of the map while a preview has
@@ -3753,6 +3756,12 @@ class IwayMapProvider extends BaseMapProvider {
           height = height + baseHeight;
         }
       }
+      // A section "0 metres high" is a flat patch like the others. As a block
+      // its colour would stay on the floor at every zoom.
+      if ((type == 'section' || type == 'sub section') && height != null && height <= 0) {
+        height = null;
+        baseHeight = null;
+      }
 
       if(polygon.properties?['pattern']!=null && polygon.properties?['pattern'].isNotEmpty && polygon.properties?['patternSize']!=null && polygon.properties?['patternSpacing']!=null && polygon.properties?['patternRotation']!=null){
         pattern=true;
@@ -4067,9 +4076,20 @@ class IwayMapProvider extends BaseMapProvider {
 
   Future<void> _enableFurnitureLayer(IwayMapController controller) {
     if (_isFurnitureLayerEnabled) return Future<void>.value();
-    return _furnitureLayerSetup ??= _enableFurnitureLayerOnce(controller)
-        .whenComplete(() => _furnitureLayerSetup = null);
+    final running = _furnitureLayerSetup;
+    if (running != null) return running;
+    final style = _furnitureStyle;
+    return _furnitureLayerSetup =
+        _enableFurnitureLayerOnce(controller).whenComplete(() {
+      if (style == _furnitureStyle) _furnitureLayerSetup = null;
+    });
   }
+
+  /// Counts the style loads. A setup that one overtakes has lost the builders
+  /// of the layers it had added, so it stops and leaves all of them to the
+  /// setup that follows. Finishing would mark them as done while they no longer
+  /// follow the zoom tiers: furniture then showed on the zoomed out map.
+  int _furnitureStyle = 0;
 
   /// Retries [action] while it keeps failing with maplibre-gl-js's "Style is
   /// not done loading" error (`Style._checkLoaded`) — thrown by every
@@ -4168,6 +4188,7 @@ class IwayMapProvider extends BaseMapProvider {
   Future<void> _enableFurnitureLayerOnce(
       IwayMapController controller) async {
     if (_isFurnitureLayerEnabled) return;
+    final style = _furnitureStyle;
 
     // A source that "already exists" is not a failure here — it is proof
     // the real JS source is fine. onStyleLoadedCallback can refire without
@@ -4251,6 +4272,7 @@ class IwayMapProvider extends BaseMapProvider {
     // on web, via a production console log: it throws
     // 'Error: Source "furniture-source" already exists.', which is exactly
     // the addSource call's own try/catch further up now exists to swallow.
+    if (style != _furnitureStyle) return;
     try {
       await controller.removeLayer(_furnitureFillLayerId);
     } catch (_) {}
@@ -4279,8 +4301,10 @@ class IwayMapProvider extends BaseMapProvider {
       belowLayerId: await _furnitureBelowLayerId(controller),
     ));
 
+    if (style != _furnitureStyle) return;
     _isFurnitureLayerEnabled = true;
     await _applyLayerPolicy(controller, only: [_furnitureFillLayerId]);
+    if (style != _furnitureStyle) return;
 
     // Always added: set3D flattens it in 2D.
     await _addFurnitureExtrusionLayer(controller);
@@ -4291,6 +4315,7 @@ class IwayMapProvider extends BaseMapProvider {
   Future<void> _addFurnitureExtrusionLayer(
       IwayMapController controller) async {
     if (!_isFurnitureLayerEnabled || _isFurnitureExtrusionAdded) return;
+    final style = _furnitureStyle;
     // Same stale-flag hazard as the flat fill layer: _isFurnitureExtrusionAdded
     // is reset in onStyleLoadedCallback, which can fire without the style
     // actually being replaced. See the note there.
@@ -4299,7 +4324,9 @@ class IwayMapProvider extends BaseMapProvider {
       try {
         await controller.removeLayer(id);
       } catch (_) {}
+      if (style != _furnitureStyle) return;
       await _addFurnitureExtrusion(controller, inSection: inSection);
+      if (style != _furnitureStyle) return;
       // Same plugin gap as the polygon extrusions: setLayerProperties rejects
       // fill-extrusion layers, so policy changes have to rebuild this one.
       _layerReAdders[id] = () async {
@@ -4767,6 +4794,28 @@ class IwayMapProvider extends BaseMapProvider {
     return line.properties?['width']?.toDouble() ?? 4.0;
   }
 
+  /// The small arrows along the route's solid lines.
+  List<Map<String, dynamic>> _smallArrowFeatures() => [
+        for (final line in _lines)
+          if ((line.properties?['path'] ?? line.id.toLowerCase().contains("path")) == true &&
+              line.properties?['style'] == 'solid' &&
+              line.properties?['isGreyOverlay'] != true)
+            for (final arrow in RouteArrows.along(line.points))
+              {
+                'type': 'Feature',
+                'geometry': {
+                  'type': 'Point',
+                  'coordinates': [arrow.location.longitude, arrow.location.latitude],
+                },
+                'properties': {
+                  // The image points right.
+                  'rotate': arrow.bearing - 90,
+                  'level': arrow.level,
+                  'lineOpacity': line.properties?['fillOpacity'] ?? 1.0,
+                },
+              },
+      ];
+
   Future<void> _updatePolylineSource(IwayMapController controller) async {
     if (!_isPolylineLayersEnabled) {
       print("Polyline layers not enabled yet");
@@ -4808,6 +4857,10 @@ class IwayMapProvider extends BaseMapProvider {
       },
     );
     unawaited(_refreshHighlightContents(controller));
+    await controller.setGeoJsonSource(_pathArrowSourceId, {
+      "type": "FeatureCollection",
+      "features": _smallArrowFeatures(),
+    });
 
     // The corner pass below only reads solid, non-grey path lines. Build a
     // cheap signature of exactly those and skip the whole pass (segment walk +
@@ -5323,19 +5376,13 @@ class IwayMapProvider extends BaseMapProvider {
     return id;
   }
 
-  static String _pathArrowImageId(int zoom) => '__path_arrow_${zoom}__';
-
-  /// Registers the small route arrows, one strip per spacing. This map places
-  /// no symbols along a line, so they are drawn as the line's pattern.
-  Future<void> _loadPathArrowImages(IwayMapController controller) async {
+  /// Registers the small arrow drawn along the route.
+  Future<void> _loadPathArrowImage(IwayMapController controller) async {
     try {
-      for (final MapEntry(key: zoom, value: (spacing, size)) in TurnArrows.smallArrows.entries) {
-        final bytes = await creator.createDirectionArrowStrip(
-            width: spacing * _mapLibreImageRatio / size);
-        await _addImageSafe(controller, _pathArrowImageId(zoom), bytes);
-      }
+      await _addImageSafe(controller, _kPathArrowImageId,
+          await creator.createDirectionArrow(), false, _mapLibreImageRatio);
     } catch (e) {
-      print("_loadPathArrowImages $e");
+      print("_loadPathArrowImage $e");
     }
   }
 
@@ -6123,20 +6170,19 @@ class IwayMapProvider extends BaseMapProvider {
           return true;
         }
         if (_isSourceMarker(marker)) {
-          // Drawn at the pixels it covers on screen. The shared bake below made
-          // it about 30 px wide, which the priority layer then stretched.
-          const double pixelRatio = _kPriorityIconSize;
+          // Drawn at the pixels it covers on screen.
           await _registerBakedIcon(
             controller,
             marker,
             _BakedMarkerIcon(
               main: await creator.createSourceMarker(
-                diameter: (marker.imageSize ?? const Size(10, 10)).width,
-                pixelRatio: pixelRatio,
+                diameter: _kSourcePinSize,
+                pixelRatio: _kRoutePinIconSize,
               ),
               smallIconId: marker.id,
               anchor: const Offset(0.5, 0.5),
-              pixelRatio: pixelRatio,
+              // Undoes the layer's icon-size.
+              pixelRatio: _kPriorityIconSize,
             ),
           );
           return true;
@@ -6166,7 +6212,10 @@ class IwayMapProvider extends BaseMapProvider {
           _registeredMarkerIconIds.add(marker.id);
           return true;
         }else{
-          double fontSize = marker.properties?["fontSize"]??14.5;
+          final bool isDestinationPin = marker.iconName == 'Destination';
+          double fontSize = isDestinationPin
+              ? _kDestinationPinFontSize
+              : marker.properties?["fontSize"]??14.5;
           Offset customAnchor = marker.renderAnchor ?? marker.anchor ?? const Offset(0.5, 0.5);
           // Gallery landmarks use a bold, shadowed, border-less translucent card
           // on a slightly smaller icon.
@@ -6177,6 +6226,8 @@ class IwayMapProvider extends BaseMapProvider {
           final double pillFontSize = isGallery ? 14.0 : fontSize;
           final Size markerImageSize = isGallery
               ? const Size(62, 62)
+              : isDestinationPin
+              ? const Size.square(_kDestinationPinSize)
               : (marker.imageSize ?? const Size(85, 85));
           final Color pillColor =
               isGallery ? Colors.white.withOpacity(0.82) : Colors.white;
@@ -6260,6 +6311,9 @@ class IwayMapProvider extends BaseMapProvider {
               smallIconId: smallIconId,
               small: needsSmallBake ? iconResults[1].icon : null,
               anchor: markerIconWithAnchorWithText.anchor,
+              pixelRatio: isDestinationPin
+                  ? _kPriorityIconSize / _kRoutePinIconSize
+                  : 1,
             ),
           );
           return true;
@@ -6378,6 +6432,12 @@ class IwayMapProvider extends BaseMapProvider {
   /// `iconSize` of the priority pins (route start, destination, user puck),
   /// whose images are registered at [_pinImageRatio].
   static const double _kPriorityIconSize = 1.5 * (kIsWeb ? 0.5 : _kPinScale);
+
+  /// The route's start and destination pins as the MapLibre web map draws
+  /// them: their sizes, and the icon-size these are drawn at everywhere.
+  static const double _kSourcePinSize = 24, _kDestinationPinSize = 30;
+  static const double _kDestinationPinFontSize = 10;
+  static const double _kRoutePinIconSize = 0.75;
 
   /// Base size of a selected icon marker before the selection bump
   /// ([_kSelectedMarkerRestScale]); kept the same step above the resting
@@ -8265,6 +8325,11 @@ class IwayMapProvider extends BaseMapProvider {
         'features': [],
       });
 
+      await controller.addGeoJsonSource(_pathArrowSourceId, {
+        'type': 'FeatureCollection',
+        'features': [],
+      });
+
       await controller.addGeoJsonSource(_pathCornerSourceId, {
         'type': 'FeatureCollection',
         'features': [],
@@ -8358,31 +8423,23 @@ class IwayMapProvider extends BaseMapProvider {
 
       // The small arrows along the route, in place of the dots.
       final shift = _zoomShift;
-      final arrows = TurnArrows.smallArrows.entries;
-      await controller.addLineLayer(
-        _polylineSourceId,
+      await _addSymbolLayerSafe(controller,
+        _pathArrowSourceId,
         _pathArrowLayerId,
-        _layerProps(_pathArrowLayerId, (op) => LineLayerProperties(
+        _layerProps(_pathArrowLayerId, (op) => SymbolLayerProperties(
           visibility: _visibility(_pathArrowLayerId,
               internalVisible: _routeStyle.dots == false),
-          linePattern: [
-            "step", ["zoom"], _pathArrowImageId(arrows.first.key),
-            for (final a in arrows.skip(1)) ...[a.key + shift, _pathArrowImageId(a.key)],
-          ],
-          // As wide as the arrow's 32 pixel image is tall.
-          lineWidth: [
-            "interpolate", ["linear"], ["zoom"],
-            for (final a in arrows) ...[a.key + shift, 32 / _mapLibreImageRatio * a.value.$2],
-          ],
-          lineOpacity: op(const ["get", "lineOpacity"]),
-          lineHideBehindWalls: _routeStyle.hideBehindWalls != false,
+          iconImage: _kPathArrowImageId,
+          iconSize: RouteArrows.iconSizeExpression(shift),
+          iconOpacity: RouteArrows.opacityExpression(
+              shift, op(const ["get", "lineOpacity"])),
+          iconRotationAlignment: 'map',
+          iconPitchAlignment: 'map', // flat on the floor in 3D
+          iconRotate: const ["get", "rotate"],
+          iconAllowOverlap: true,
+          iconIgnorePlacement: true,
+          iconPadding: 0,
         )),
-        filter: [
-          "all",
-          ["to-boolean", ["get", "path"]],
-          ["==", ["get", "style"], "solid"],
-          ["!", ["to-boolean", ["get", "isGreyOverlay"]]],
-        ],
         enableInteraction: false,
         belowLayerId: await _webSafeBelowLayerId(controller, _normalIconMarkerLayerId),
       );
@@ -9339,23 +9396,13 @@ class IwayMapProvider extends BaseMapProvider {
     _circleAnimationTimer = null;
   }
 
-  /// The MapLibre provider's basemap. The plain colour under it is that of its
-  /// tiles, for the moment before they load (and offline).
+  /// A plain background, without a basemap.
   static const String osmRasterStyle = '''
 {
   "version": 8,
-  "name": "Esri Dark Gray Canvas",
+  "name": "Plain background",
   "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
   "sources": {
-    "osm-tiles": {
-      "type": "raster",
-      "tiles": [
-        "https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}"
-      ],
-      "tileSize": 256,
-      "attribution": "© Esri, HERE, Garmin, © OpenStreetMap contributors",
-      "maxzoom": 16
-    },
     "empty": {
       "type": "geojson",
       "data": { "type": "FeatureCollection", "features": [] }
@@ -9365,16 +9412,7 @@ class IwayMapProvider extends BaseMapProvider {
     {
       "id": "plain-background",
       "type": "background",
-      "paint": { "background-color": "#69696A" }
-    },
-    {
-      "id": "osm-tiles-layer",
-      "type": "raster",
-      "source": "osm-tiles",
-      "paint": {
-        "raster-brightness-min": 0.18,
-        "raster-brightness-max": 1.0
-      }
+      "paint": { "background-color": "#EFEFEF" }
     },
     {
       "id": "font-anchor",

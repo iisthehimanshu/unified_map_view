@@ -21,7 +21,7 @@ class FeatureConfig {
     // ── Route ───────────────────────────────────────────────────────────────
     route: IwayRouteStyle(
       // Extra: cover the map away from the route.
-      highlight: true,
+      highlight: false,
       highlightRadius: 6, // metres around the route that stay clear
       highlightDim: 0.5, // 0..1, how strongly the rest is covered
       highlightColor: '#FFFFFF', // with this: white fades, black darkens
@@ -29,11 +29,11 @@ class FeatureConfig {
 
       // Extra: a Replay button that moves the camera along the route, floor
       // by floor.
-      preview: true,
+      preview: false,
       previewSpeed: 3, // metres per second
 
       // Extra: dots moving along the route, in place of the small arrows.
-      dots: true,
+      dots: false,
       dotSpeed: 1.1, // 0 = still
       dotColor: '#FFFFFF',
 
@@ -52,10 +52,10 @@ class FeatureConfig {
     // ── Sign boards along the route ─────────────────────────────────────────
     // Off, turns and floor changes show MapLibre's arrows and blue callouts.
     signs: IwaySignStyle(
-      turns: true,
-      start: true, // "You are here"
-      destination: true, // false = the destination pin
-      floorChanges: true, // lift / stairs / escalator
+      turns: false,
+      start: false, // "You are here"
+      destination: false, // false = the destination pin
+      floorChanges: false, // lift / stairs / escalator
       minTurnAngle: 35, // degrees
       minZoom: 18, // turn and floor-change signs are hidden below it
       boardColor: '#0B3FA8',

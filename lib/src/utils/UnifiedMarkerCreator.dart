@@ -1459,20 +1459,6 @@ class UnifiedMarkerCreator {
     return data!.buffer.asUint8List();
   }
 
-  /// [createDirectionArrow] in the middle of a strip [width] pixels long: the
-  /// arrow and the gap to the next, repeated along a line.
-  Future<Uint8List> createDirectionArrowStrip({required double width, double size = 32.0}) async {
-    final codec = await ui.instantiateImageCodec(await createDirectionArrow(size: size));
-    final arrow = (await codec.getNextFrame()).image;
-    final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawImage(arrow, Offset(((width - size) / 2).roundToDouble(), 0), Paint());
-    final image = await recorder.endRecording().toImage(max(width, size).round(), size.round());
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    arrow.dispose();
-    image.dispose();
-    return data!.buffer.asUint8List();
-  }
-
   /// The blue callout naming a turn or floor change, its tail at the bottom
   /// centre. Drawn by the MapLibre and the iway map alike.
   Future<Uint8List> createTurnBubble(String label) async {
@@ -1532,7 +1518,7 @@ class UnifiedMarkerCreator {
     return byteData!.buffer.asUint8List();
   }
 
-  /// The route's start marker, a blue dot in a white disc with a navy ring,
+  /// The route's start marker, the MapLibre map's teal dot with a white edge,
   /// drawn as shapes so it is sharp at any size. [pixelRatio] is the image
   /// pixels per logical pixel; pass the same value to addImage.
   ///
@@ -1690,9 +1676,8 @@ class SourceMarkerPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     void disc(double radius, Color color) => canvas.drawCircle(
         centre, radius, Paint()..color = color..isAntiAlias = true);
-    disc(radius * 0.975, const Color(0xFF0B1B3A));
     disc(radius * 0.9, Colors.white);
-    disc(radius * 0.6, const Color(0xFF1688FF));
+    disc(radius * 0.79, const Color(0xFF24B9B0));
   }
 
   @override

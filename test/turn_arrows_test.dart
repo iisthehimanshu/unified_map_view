@@ -1,9 +1,7 @@
 import 'dart:math';
-import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:unified_map_view/src/models/map_location.dart';
-import 'package:unified_map_view/src/utils/UnifiedMarkerCreator.dart';
 import 'package:unified_map_view/src/utils/turn_arrows.dart';
 
 MapLocation at(double metres) =>
@@ -52,19 +50,5 @@ void main() {
   test('an arrow longer than its bend is dropped, but never the next turn', () {
     expect(visible([0, 100], segment: 2, upcoming: 0), {0: true, 1: false});
     expect(visible([0, 100], segment: 50), {0: true, 1: true});
-  });
-
-  testWidgets('the arrow strip is as long as asked and has one arrow in it',
-      (tester) async {
-    await tester.runAsync(() async {
-      final png = await UnifiedMarkerCreator().createDirectionArrowStrip(width: 375);
-      final image = (await (await ui.instantiateImageCodec(png)).getNextFrame()).image;
-      expect((image.width, image.height), (375, 32));
-      final px = (await image.toByteData())!;
-      int alpha(int x) => px.getUint8((16 * 375 + x) * 4 + 3);
-      expect(alpha(5), 0);
-      expect(alpha(187), 255);
-      expect(alpha(370), 0);
-    });
   });
 }
